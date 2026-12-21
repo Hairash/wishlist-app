@@ -61,6 +61,30 @@ function renderSafeMarkdown(markdown) {
   ));
 }
 
+// API errors look like {"error": {"status_code": 400, "errors": {"detail": "..."} | {"field": ["..."]}}}.
+function extractErrorMessage(payload) {
+  const errors = payload?.error?.errors ?? payload;
+  if (!errors || typeof errors !== 'object') {
+    return null;
+  }
+  if (typeof errors.detail === 'string') {
+    return errors.detail;
+  }
+  for (const value of Object.values(errors)) {
+    const message = Array.isArray(value) ? value[0] : value;
+    if (typeof message === 'string') {
+      return message;
+    }
+    if (message && typeof message === 'object') {
+      const nested = extractErrorMessage(message);
+      if (nested) {
+        return nested;
+      }
+    }
+  }
+  return null;
+}
+
 async function requestJson(url, options) {
   const isFormDataBody = options?.body instanceof FormData;
   const response = await fetch(url, {
@@ -82,7 +106,7 @@ async function requestJson(url, options) {
   }
 
   if (!response.ok) {
-    throw new Error(payload?.detail ?? 'Something went wrong. Please try again.');
+    throw new Error(extractErrorMessage(payload) ?? 'Something went wrong. Please try again.');
   }
 
   return payload;
@@ -467,7 +491,7 @@ function AdminPanel({ onLogout }) {
         method: 'POST',
         body: JSON.stringify({ ...formState, metadata: JSON.parse(formState.metadata || '{}') }),
       });
-      setItems((current) => [...current, created]);
+      setItems((current) => [created, ...current]);
       setFormState({ title: '', content_markdown: '', metadata: '{}' });
     } catch (createError) {
       setError(createError.message);
@@ -480,6 +504,27 @@ function AdminPanel({ onLogout }) {
       body: JSON.stringify(fields),
     });
     setItems((current) => current.map((item) => (item.id === itemId ? updated : item)));
+  }
+
+  async function moveItem(index, delta) {
+    const target = index + delta;
+    if (target < 0 || target >= items.length) {
+      return;
+    }
+    const previous = items;
+    const reordered = [...items];
+    [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
+    setItems(reordered);
+    try {
+      await requestJson(`${API_BASE}/admin/wishlist-items/order/`, {
+        method: 'PUT',
+        body: JSON.stringify({ ids: reordered.map((item) => item.id) }),
+      });
+      setError('');
+    } catch (moveError) {
+      setItems(previous);
+      setError(moveError.message);
+    }
   }
 
   async function deleteItem(itemId) {
@@ -506,14 +551,21 @@ function AdminPanel({ onLogout }) {
       </form>
 
       {loading ? <p>Loading admin items...</p> : null}
-      {items.map((item) => (
-        <AdminItemEditor key={item.id} item={item} onUpdate={updateItem} onDelete={deleteItem} />
+      {items.map((item, index) => (
+        <AdminItemEditor
+          key={item.id}
+          item={item}
+          onUpdate={updateItem}
+          onDelete={deleteItem}
+          onMoveUp={index > 0 ? () => moveItem(index, -1) : null}
+          onMoveDown={index < items.length - 1 ? () => moveItem(index, 1) : null}
+        />
       ))}
     </>
   );
 }
 
-function AdminItemEditor({ item, onUpdate, onDelete }) {
+function AdminItemEditor({ item, onUpdate, onDelete, onMoveUp, onMoveDown }) {
   const [draft, setDraft] = useState({
     title: item.title,
     content_markdown: item.content_markdown,
@@ -601,7 +653,17 @@ function AdminItemEditor({ item, onUpdate, onDelete }) {
 
   return (
     <form className="item-card" onSubmit={handleSave}>
-      <h2>Edit: {item.title}</h2>
+      <div className="admin-item-header">
+        <h2>Edit: {item.title}</h2>
+        <div className="admin-order-buttons">
+          <button type="button" onClick={onMoveUp ?? undefined} disabled={!onMoveUp} aria-label={`Move ${item.title} up`}>
+            ↑
+          </button>
+          <button type="button" onClick={onMoveDown ?? undefined} disabled={!onMoveDown} aria-label={`Move ${item.title} down`}>
+            ↓
+          </button>
+        </div>
+      </div>
       <label htmlFor={`title-${item.id}`}>Title</label>
       <input id={`title-${item.id}`} value={draft.title} onChange={(event) => setDraft((current) => ({ ...current, title: event.target.value }))} />
       <label htmlFor={`markdown-${item.id}`}>Markdown</label>

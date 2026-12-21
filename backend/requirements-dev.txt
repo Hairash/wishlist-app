@@ -1,5 +1,0 @@
--e .
-black>=24.10.0
-pytest>=8.3.3
-pytest-django>=4.9.0
-ruff>=0.6.9

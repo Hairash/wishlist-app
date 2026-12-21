@@ -1,0 +1,28 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "wishlist-app",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+  // The React build is served as static assets (free, not counted as Worker requests).
+  // Only /api/* invokes the Worker; unknown paths fall back to index.html for client routing.
+  "assets": {
+    "directory": "../frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "wishlist-app",
+      "database_id": "14c76454-57b4-4b3f-a523-ac984fa988d9",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "RESERVE_RATE_LIMIT": "10/hour",
+    "COMMENT_RATE_LIMIT": "20/hour"
+  }
+  // Secrets (set with `npx wrangler secret put <NAME>`): ADMIN_PASSWORD, SESSION_SECRET, CLOUDINARY_URL
+}

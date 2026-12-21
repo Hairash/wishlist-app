@@ -1,41 +1,45 @@
 # Development
 
-## Backend
+Requires Node 22+.
+
+## API (Cloudflare Worker)
+
 ```bash
-cd backend
-python -m venv .venv
-source .venv/bin/activate
-pip install -e .
-pip install black ruff pytest pytest-django
-ruff check .
-black --check .
-pytest
+cd worker
+npm ci
+cp .dev.vars.example .dev.vars        # local secrets: ADMIN_PASSWORD=admin, etc.
+npm run db:migrate:local              # creates the local D1 (SQLite) database under .wrangler/
+npm run dev                           # http://localhost:8787 — API + last frontend build
+npm run typecheck
+npm test                              # vitest inside the Workers runtime (local D1, no network)
 ```
 
-### Backend security/rate-limit environment variables
+`npm run dev` also serves `../frontend/dist`. Run `npm run build:frontend` first to see the full app on :8787 without Vite.
 
-- `ADMIN_PASSWORD`: password for admin session login.
-- `CLOUDINARY_URL`: Cloudinary backend credentials in the form `cloudinary://API_KEY:API_SECRET@CLOUD_NAME`.
-- `RESERVE_RATE_LIMIT`: DRF throttle rate for reserve endpoint (`10/hour` default).
-- `COMMENT_RATE_LIMIT`: DRF throttle rate for comment creation endpoint (`20/hour` default).
-- `CORS_ALLOWED_ORIGINS`: comma-separated frontend origins allowed to send credentialed requests.
-- `SESSION_COOKIE_SECURE`: set `true` in production HTTPS.
-- `CSRF_COOKIE_SECURE`: set `true` in production HTTPS.
-- `SESSION_COOKIE_SAMESITE`: cookie SameSite mode (`Lax` by default, `None` for cross-origin production deployments).
-- `CSRF_COOKIE_SAMESITE`: cookie SameSite mode (`Lax` by default, `None` for cross-origin production deployments).
-- The public undo flow uses an `HttpOnly` `wishlist_actions` cookie and follows the same secure/SameSite settings as the session cookie.
+Useful commands:
+
+- `npx wrangler d1 execute DB --local --command "SELECT * FROM wishlist_items"`: query the local database.
+- `npx wrangler d1 migrations create DB <name>`: add a schema migration (`migrations/NNNN_<name>.sql`). It's applied locally with `npm run db:migrate:local` and in production by the deploy workflow.
 
 ## Frontend
+
 ```bash
 cd frontend
 npm ci
+npm run dev        # http://localhost:5173, proxies /api to the worker on :8787
 npm run lint
 npm run test
-npm run dev
 ```
 
 ### Frontend environment variables
 
-- `VITE_API_BASE_URL`: API base URL used by the frontend (`/api` default for local/same-origin setups).
-- `VITE_DEV_PROXY_TARGET`: optional Vite dev proxy target for local backend requests (`http://127.0.0.1:8000` default).
-- No frontend-side admin password storage or auth token env var is required.
+- `VITE_API_BASE_URL`: API base URL. The default `/api` is correct in production, where frontend and API share an origin.
+- `VITE_DEV_PROXY_TARGET`: Vite dev proxy target. Defaults to `http://127.0.0.1:8787`.
+
+The Vite origin (`http://localhost:5173`) is listed in `ALLOWED_ORIGINS` in `.dev.vars`. Without it, the worker rejects state-changing requests that come through the proxy.
+
+## Checks before a PR
+
+```bash
+bash skills/pre-pr-checks/scripts/run_pre_pr_checks.sh
+```

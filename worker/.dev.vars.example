@@ -1,0 +1,8 @@
+# Copy to .dev.vars for `npm run dev` (wrangler dev). Never commit .dev.vars.
+ADMIN_PASSWORD=admin
+# Any long random string; signs the admin session and "undo" cookies.
+SESSION_SECRET=local-dev-session-secret-change-me
+# Optional, enables image uploads: cloudinary://API_KEY:API_SECRET@CLOUD_NAME
+# CLOUDINARY_URL=
+# Lets the Vite dev server (npm run dev in ../frontend) call the API through its proxy.
+ALLOWED_ORIGINS=http://localhost:5173,http://127.0.0.1:5173

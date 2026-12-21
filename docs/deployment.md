@@ -1,195 +1,94 @@
 # Deployment
 
-This project deploys with:
+Everything runs on Cloudflare's free plan as **one Worker**:
 
-- **Backend**: Render web service.
-- **Frontend**: Cloudflare Pages static site.
-- **CI/CD**: GitHub Actions (`CI` + `Deploy` workflows).
+- **Static frontend**: `frontend/dist` is uploaded as Worker static assets. Asset requests are free, unlimited, and don't invoke the Worker.
+- **API**: `/api/*` runs the Worker in `worker/src` (TypeScript, no framework).
+- **Database**: Cloudflare D1 (SQLite), bound as `DB`.
+- **Images**: Cloudinary (unchanged), uploaded with signed REST calls from the Worker.
 
-## 1) Backend deployment (Render)
+Frontend and API share one origin, so there's no CORS, and the cookies are first-party (`SameSite=Lax`). That's why admin login also works in Safari now. Workers don't sleep, so there's no cold start.
 
-1. Create a new Render Web Service connected to this repository.
-2. Configure Render build/start commands for Django:
-  - Build command: `pip install -e .`
-  - Start command: `python manage.py migrate && python manage.py collectstatic --noinput && gunicorn config.wsgi`
-3. Set service root directory to `backend/`.
-4. Add backend environment variables in Render:
-  - `ADMIN_PASSWORD`
-  - `RESERVE_RATE_LIMIT` (optional override)
-  - `COMMENT_RATE_LIMIT` (optional override)
-  - `CORS_ALLOWED_ORIGINS=https://<your-cloudflare-pages-domain>`
-  - `SESSION_COOKIE_SECURE=true`
-  - `CSRF_COOKIE_SECURE=true`
-  - `SESSION_COOKIE_SAMESITE=None`
-  - `CSRF_COOKIE_SAMESITE=None`
-5. Copy the Render Deploy Hook URL.
+The previous Django + Render + Neon + Cloudflare Pages setup is preserved at git tag `v1.0-django`.
 
-## 2) Frontend deployment (Cloudflare Pages)
+## Free-tier budget
 
-1. Create a Cloudflare Pages project for this repository.
-2. Build settings:
-  - Framework preset: `Vite`
-  - Root directory: `frontend`
-  - Build command: `npm run build`
-  - Build output directory: `dist`
-3. Add environment variable:
-  - `VITE_API_BASE_URL` set to your production backend API base, e.g. `https://your-backend.example.com/api`
-  - No frontend auth token or password env var is needed for admin login; auth uses the Django session cookie.
-4. Note your Cloudflare account ID and Pages project name.
+| Resource | Free limit | This app |
+|---|---|---|
+| Worker requests | 100,000 / day | 1 per page load + 1 per item for comments + actions |
+| Worker CPU | 10 ms / request | ~1 ms (waiting on D1/Cloudinary doesn't count) |
+| Static asset requests | unlimited | — |
+| D1 storage | 5 GB | KBs |
+| D1 rows read | 5 M / day | ~(items + comments) per page load |
+| D1 rows written | 100 k / day | ~2 per reservation/comment (row + rate-limit counter) |
 
-## 3) GitHub secrets required for automated deploys
+## 1) One-time setup
 
-Repository Settings → Secrets and variables → Actions:
+Run from `worker/`:
 
-- `RENDER_DEPLOY_HOOK_URL`
-- `CLOUDFLARE_API_TOKEN`
-- `CLOUDFLARE_ACCOUNT_ID`
-- `CLOUDFLARE_PROJECT_NAME`
-- `VITE_API_BASE_URL`
+```bash
+npm ci
+npx wrangler login
 
-## 4) Workflow behavior
+# Create the database, then paste the printed database_id into wrangler.jsonc (d1_databases[0].database_id).
+npx wrangler d1 create wishlist-app
 
-- Pull requests run lint + tests through `.github/workflows/ci.yml`.
-- Pushes to `main` run `CI` and then trigger `.github/workflows/deploy.yml`.
-- The deploy workflow:
-  - Triggers Render using `RENDER_DEPLOY_HOOK_URL`.
-  - Builds frontend and deploys `frontend/dist` to Cloudflare Pages.
-- `workflow_dispatch` can be used to manually run deploy jobs.
+# Create the tables.
+npx wrangler d1 migrations apply DB --remote
 
-### Cloudflare Pages deploy command note
+# Secrets (prompted for values).
+npx wrangler secret put ADMIN_PASSWORD
+npx wrangler secret put SESSION_SECRET     # e.g. output of: openssl rand -base64 32
+npx wrangler secret put CLOUDINARY_URL     # cloudinary://API_KEY:API_SECRET@CLOUD_NAME
 
-- For a **Pages project**, use `npx wrangler pages deploy dist --project-name=<your-project>`.
-- `npx wrangler deploy` is for **Workers**, not Pages static deployments, so it is not the right command here.
-- In the Cloudflare Pages UI, keep build command as `npm run build` and output directory as `dist`; you do not need to set `wrangler deploy` there.
+# Build the frontend, apply migrations, deploy.
+npm run deploy
+```
 
-## 5) What value to use for each GitHub secret
+If the account has never used Workers, `wrangler deploy` will ask you to pick a `*.workers.dev` subdomain. The app is then served at `https://wishlist-app.<subdomain>.workers.dev`. To use your own domain, open Workers & Pages → `wishlist-app` → Settings → Domains & Routes → Add → Custom domain. The domain must be on Cloudflare DNS.
 
-Use these exact mappings when creating repository secrets:
+`SESSION_SECRET` signs the admin session cookie and the public "undo" cookie. Rotating it logs the admin out everywhere and drops pending undo rights.
 
-- `RENDER_DEPLOY_HOOK_URL`
-  - Value: the **Render Deploy Hook URL** for your backend service (looks like `https://api.render.com/deploy/srv-...?...`).
-  - Where to get it: Render Dashboard → your backend service → **Settings** → **Deploy Hook** (create one if needed).
-- `CLOUDFLARE_API_TOKEN`
-  - Value: a Cloudflare API token with permissions to deploy Pages for your account/project.
-  - Recommended minimum permissions: **Account / Cloudflare Pages / Edit** (scoped to your account).
-  - Where to get it: Cloudflare Dashboard → **My Profile** → **API Tokens** → Create token.
-- `CLOUDFLARE_ACCOUNT_ID`
-  - Value: your Cloudflare account ID (a 32-character hex-like ID).
-  - Where to get it: Cloudflare Dashboard sidebar/footer, or Workers & Pages account overview.
-- `CLOUDFLARE_PROJECT_NAME`
-  - Value: the exact Cloudflare Pages project name (slug) you created (for example `wishlist-app`).
-  - Must exactly match the Pages project in Cloudflare.
-- `VITE_API_BASE_URL`
-  - Value: your public backend API base URL that frontend should call in production.
-  - Example: `https://wishlist-backend.onrender.com/api`
-  - Include `/api` at the end because frontend builds endpoint paths under that base.
+## 2) Move existing data from Neon
 
-If you keep `VITE_API_BASE_URL` empty, frontend falls back to `/api` (works only when frontend and backend are served from the same origin with matching routing/proxy).
+Copy the Neon connection string from Render (service → Environment → `DATABASE_URL`) or from the Neon console. Then, in `worker/`:
 
-## 6) FAQ and troubleshooting
+```bash
+DATABASE_URL='postgresql://…' npm run export:neon        # writes neon-export.sql (gitignored)
+npx wrangler d1 execute wishlist-app --remote --file=neon-export.sql
+```
 
-### Is `RENDER_DEPLOY_HOOK_URL` the same as `https://wishlist-app-x25n.onrender.com`?
+Run it once, against a freshly migrated, empty database. Ids are preserved, and new rows continue after the highest imported id. Image URLs point to Cloudinary and keep working.
 
-No. Use the **Render Deploy Hook URL** from Render service settings (an `https://api.render.com/deploy/...` URL), not your public site URL.
+## 3) GitHub Actions
 
-### Which Cloudflare account ID should I use?
+- `.github/workflows/ci.yml` runs on PRs and on pushes to `main`. It covers the worker (typecheck + vitest in the Workers runtime) and the frontend (eslint + vitest).
+- `.github/workflows/deploy.yml` runs after CI succeeds on `main`, or manually through `workflow_dispatch`. It builds the frontend, applies pending D1 migrations, and runs `wrangler deploy`.
 
-Use the 32-character account ID, for example `229bd56236fe031df1f21d8fe079e730`.
-Do **not** use your email address.
+Repository secrets (Settings → Secrets and variables → Actions):
 
-### Which Cloudflare project name should I use?
+- `CLOUDFLARE_API_TOKEN`: a custom API token with **Account → Workers Scripts → Edit** and **Account → D1 → Edit**, scoped to your account. The "Edit Cloudflare Workers" template plus D1 Edit also works.
+- `CLOUDFLARE_ACCOUNT_ID`: your 32-character account ID.
 
-Use your exact Pages project slug. In your case: `wishlist-app`.
+These old secrets are no longer used and can be deleted: `RENDER_DEPLOY_HOOK_URL`, `CLOUDFLARE_PROJECT_NAME`, `VITE_API_BASE_URL`.
 
-### Should I create a Cloudflare API token?
+Worker secrets (`ADMIN_PASSWORD`, `SESSION_SECRET`, `CLOUDINARY_URL`) live in Cloudflare, not GitHub. `wrangler deploy` keeps them.
 
-Yes. If you cannot view the value of an existing token, create a new one and store its value in GitHub secret `CLOUDFLARE_API_TOKEN`.
-Use a token with Pages deploy permissions (at least **Account / Cloudflare Pages / Edit** for the target account).
+## 4) Decommission the old stack
 
-### Which Cloudflare token to choose (easy + correct)
+Do this only after the new URL works and the data has been imported:
 
-Prefer creating a **new custom API token** just for GitHub deploys. It is both easiest to reason about and safest.
+1. Render: delete the `wishlist-app` web service.
+2. Cloudflare Pages: delete the `wishlist-app` Pages project (`wishlist-app-74r.pages.dev`). You can also keep it around for a while with a redirect.
+3. Neon: delete the `wishlist-app-db` project. Optionally keep a `pg_dump` first.
 
-Recommended token setup:
+## Configuration reference
 
-- Token name: `github-actions-pages-deploy` (any name is fine)
-- Permissions:
-  - **Account → Cloudflare Pages → Edit**
-- Account resources:
-  - Include your target account (the one with ID `229bd56236fe031df1f21d8fe079e730`)
-
-Then store that token value in GitHub secret `CLOUDFLARE_API_TOKEN`.
-
-workflow_dispatchFor your listed pre-configured token templates (`Edit zone DNS`, `Read billing info`, `Edit Cloudflare Workers`, etc.), none is a good direct fit for Pages deploy. If you want the easiest path with fewer permission surprises, create the custom token above.
-
-### Minimum token permissions required (for your current workflow)
-
-Your deploy workflow only runs:
-
-- `wrangler pages deploy dist --project-name=wishlist-app`
-
-So the token should be limited to:
-
-- **Account → Cloudflare Pages → Edit**
-- Account scope: only your account (`229bd56236fe031df1f21d8fe079e730`)
-
-You do **not** need extra permissions like Workers KV, R2, D1, DNS, SSL, Workers Routes, AI, etc. for this Pages static deploy step.
-
-If your current token has many unrelated permissions (as in your screenshots), easiest safe fix is:
-
-1. Create a new token with only the permission above.
-2. Replace GitHub `CLOUDFLARE_API_TOKEN` with the new value.
-3. Re-run Deploy workflow.
-
-### Is backend API base URL `https://wishlist-app-x25n.onrender.com/api`?
-
-Yes, if your backend is available at that host and serves API routes under `/api`.
-That is the expected format for `VITE_API_BASE_URL`.
-
-### Why deployment failed with `Authentication error [code: 10000]`?
-
-This usually means token/permission mismatch. Common causes:
-
-1. `CLOUDFLARE_API_TOKEN` is missing/expired/rotated.
-2. Token does not have Pages deploy permissions for the account.
-3. Token belongs to a different Cloudflare account than `CLOUDFLARE_ACCOUNT_ID`.
-4. Wrong `CLOUDFLARE_ACCOUNT_ID` or `CLOUDFLARE_PROJECT_NAME`.
-
-Recommended fix checklist:
-
-1. Create a fresh token in Cloudflare and copy its value immediately.
-2. Set GitHub secrets:
-  - `CLOUDFLARE_API_TOKEN=<new token value>`
-  - `CLOUDFLARE_ACCOUNT_ID=229bd56236fe031df1f21d8fe079e730`
-  - `CLOUDFLARE_PROJECT_NAME=wishlist-app`
-3. Re-run GitHub Actions `Deploy` workflow with `workflow_dispatch`.
-4. Confirm the deploy step uses `wrangler pages deploy dist --project-name=wishlist-app`.
-
-> Note: If Cloudflare Pages is already connected directly to GitHub (native Pages build/deploy), you may choose that route instead of Wrangler-based deploys from GitHub Actions. Do not mix both unless intentionally configured.
-
-## 7) GitHub: secrets vs variables, and which scope to use
-
-For this repository’s deploy workflow:
-
-- Put sensitive values in **Secrets**, not Variables:
-  - `RENDER_DEPLOY_HOOK_URL`
-  - `CLOUDFLARE_API_TOKEN`
-  - `CLOUDFLARE_ACCOUNT_ID`
-  - `CLOUDFLARE_PROJECT_NAME`
-  - `VITE_API_BASE_URL`
-
-Why secrets? They are masked in logs and designed for credentials/config you do not want exposed.
-
-### Repository secrets vs Environment secrets
-
-- **Repository secrets** (recommended default here):
-  - Easiest setup.
-  - Works immediately with current `deploy.yml` because it references `secrets.`* directly at repo level.
-- **Environment secrets** (optional hardening):
-  - Use when you want deployment protection rules (required reviewers, branch restrictions, wait timers).
-  - If you switch to environment secrets, attach jobs to an environment in workflow YAML (for example `environment: production`) and store the same secret names in that environment.
-
-### Practical recommendation
-
-Start with **Repository secrets** to get deploy working quickly.
-Move to **Environment secrets** later if you want stricter production controls.
+| Name | Kind | Purpose |
+|---|---|---|
+| `ADMIN_PASSWORD` | secret | Admin login password |
+| `SESSION_SECRET` | secret | HMAC key for the session and undo cookies |
+| `CLOUDINARY_URL` | secret | Enables image uploads; without it, uploads return 503 |
+| `RESERVE_RATE_LIMIT` | var (`wrangler.jsonc`) | Per-IP reservation rate, e.g. `10/hour` |
+| `COMMENT_RATE_LIMIT` | var (`wrangler.jsonc`) | Per-IP comment-creation rate, e.g. `20/hour` |
+| `ALLOWED_ORIGINS` | var (dev only, `.dev.vars`) | Extra origins allowed to send POST/PATCH/DELETE (the Vite dev server) |

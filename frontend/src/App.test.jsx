@@ -264,4 +264,27 @@ describe('App', () => {
     expect(screen.getByText('Images added to metadata.')).toBeInTheDocument();
   });
 
+  test('reorders items in the admin panel and saves the new order', async () => {
+    window.history.replaceState({}, '', '/admin');
+    const item = (id, title) => ({ id, title, content_markdown: '', metadata: {}, comments_enabled: true });
+    globalThis.fetch
+      .mockResolvedValueOnce(createJsonResponse({ is_authenticated: true }))
+      .mockResolvedValueOnce(createJsonResponse([item(1, 'First'), item(2, 'Second')]))
+      .mockResolvedValueOnce(createJsonResponse([item(2, 'Second'), item(1, 'First')]));
+
+    render(<App />);
+
+    const moveDown = await screen.findByRole('button', { name: 'Move First down' });
+    expect(screen.getByRole('button', { name: 'Move First up' })).toBeDisabled();
+    fireEvent.click(moveDown);
+
+    await waitFor(() => {
+      expect(globalThis.fetch).toHaveBeenLastCalledWith(
+        '/api/admin/wishlist-items/order/',
+        expect.objectContaining({ method: 'PUT', body: JSON.stringify({ ids: [2, 1] }) }),
+      );
+    });
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent);
+    expect(headings.filter((text) => text.startsWith('Edit:'))).toEqual(['Edit: Second', 'Edit: First']);
+  });
 });

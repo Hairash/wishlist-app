@@ -4,15 +4,12 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "[pre-pr] backend checks in venv"
-source backend/.venv/bin/activate
+echo "[pre-pr] worker checks"
 (
-  cd backend
-  ruff check .
-  black --check .
-  pytest
+  cd worker
+  npm run typecheck
+  npm test
 )
-deactivate
 
 echo "[pre-pr] frontend checks"
 (

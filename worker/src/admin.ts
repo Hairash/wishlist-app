@@ -1,0 +1,226 @@
+import { parseCloudinaryUrl, uploadImage } from './cloudinary';
+import { endAdminSession, isAdmin, requireAdmin, startAdminSession } from './cookies';
+import { timingSafeEqual } from './crypto';
+import { getItemRow, listAdminItems, serializeAdminItem, type ItemRow } from './db';
+import { ApiError, json, noContent, notFound, nowIso, parseId, readJsonObject, type Ctx } from './http';
+import { booleanField, charField, validateMarkdown, validateMetadata, ValidationError, type FieldErrors } from './validators';
+
+const MAX_IMAGES = 5;
+
+// --- Session ---------------------------------------------------------------------------------
+
+export async function getSession(ctx: Ctx): Promise<Response> {
+  return json({ is_authenticated: await isAdmin(ctx) });
+}
+
+export async function login(ctx: Ctx): Promise<Response> {
+  const configured = ctx.env.ADMIN_PASSWORD ?? '';
+  const input = await readJsonObject(ctx.request);
+  const provided = typeof input.password === 'string' ? input.password : '';
+  if (!configured || !timingSafeEqual(provided, configured)) {
+    throw ApiError.detail(401, 'Invalid admin password.');
+  }
+  await startAdminSession(ctx);
+  return json({ is_authenticated: true });
+}
+
+export async function logout(ctx: Ctx): Promise<Response> {
+  endAdminSession(ctx);
+  return noContent();
+}
+
+// --- Items -----------------------------------------------------------------------------------
+
+type ItemFields = Partial<{
+  title: string;
+  content_markdown: string;
+  metadata: Record<string, unknown>;
+  is_visible_public: boolean;
+  reservations_visible_public: boolean;
+  comments_enabled: boolean;
+}>;
+
+function validateItemInput(input: Record<string, unknown>, partial: boolean): ItemFields {
+  const errors: FieldErrors = {};
+  const fields: ItemFields = {};
+
+  const title = charField(input, 'title', errors, { required: !partial, maxLength: 255 });
+  if (title !== undefined) fields.title = title;
+
+  const content = charField(input, 'content_markdown', errors, { allowBlank: true });
+  if (content !== undefined) {
+    const markdownError = validateMarkdown(content);
+    if (markdownError) errors.content_markdown = [markdownError];
+    else fields.content_markdown = content;
+  }
+
+  if ('metadata' in input) {
+    const result = validateMetadata(input.metadata);
+    if (result.error) errors.metadata = result.error;
+    else fields.metadata = result.value;
+  }
+
+  for (const name of ['is_visible_public', 'reservations_visible_public', 'comments_enabled'] as const) {
+    const value = booleanField(input, name, errors);
+    if (value !== undefined) fields[name] = value;
+  }
+
+  if (Object.keys(errors).length) {
+    throw new ValidationError(errors);
+  }
+  return fields;
+}
+
+function toColumns(fields: ItemFields): Record<string, string | number> {
+  const columns: Record<string, string | number> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value === 'boolean') columns[key] = value ? 1 : 0;
+    else if (key === 'metadata') columns[key] = JSON.stringify(value);
+    else columns[key] = value as string;
+  }
+  return columns;
+}
+
+export async function listItems(ctx: Ctx): Promise<Response> {
+  await requireAdmin(ctx);
+  return json(await listAdminItems(ctx.env.DB));
+}
+
+export async function createItem(ctx: Ctx): Promise<Response> {
+  await requireAdmin(ctx);
+  const fields = validateItemInput(await readJsonObject(ctx.request), false);
+  const now = nowIso();
+  const columns = { content_markdown: '', metadata: '{}', ...toColumns(fields), created_at: now, updated_at: now };
+  const names = Object.keys(columns);
+  // New items go to the top of the manual order.
+  const row = await ctx.env.DB.prepare(
+    `INSERT INTO wishlist_items (${names.join(', ')}, position)
+     VALUES (${names.map(() => '?').join(', ')}, (SELECT COALESCE(MIN(position), 0) - 1 FROM wishlist_items))
+     RETURNING *`,
+  )
+    .bind(...Object.values(columns))
+    .first<ItemRow>();
+  return json(serializeAdminItem(row!), 201);
+}
+
+export async function updateItem(ctx: Ctx): Promise<Response> {
+  await requireAdmin(ctx);
+  const itemId = parseId(ctx.params.itemId);
+  if (!(await getItemRow(ctx.env.DB, itemId))) {
+    throw notFound();
+  }
+  const fields = validateItemInput(await readJsonObject(ctx.request), true);
+  const columns = { ...toColumns(fields), updated_at: nowIso() };
+  const row = await ctx.env.DB.prepare(
+    `UPDATE wishlist_items SET ${Object.keys(columns)
+      .map((name) => `${name} = ?`)
+      .join(', ')} WHERE id = ? RETURNING *`,
+  )
+    .bind(...Object.values(columns), itemId)
+    .first<ItemRow>();
+  return json(serializeAdminItem(row!));
+}
+
+/** Body: `{"ids": [3, 1, 2]}` — every item id exactly once, in the desired display order. */
+export async function reorderItems(ctx: Ctx): Promise<Response> {
+  await requireAdmin(ctx);
+  const { ids } = await readJsonObject(ctx.request);
+  const db = ctx.env.DB;
+  const { results } = await db.prepare('SELECT id FROM wishlist_items').all<{ id: number }>();
+  const existing = new Set(results.map((row) => row.id));
+
+  const valid =
+    Array.isArray(ids) &&
+    ids.length === existing.size &&
+    new Set(ids).size === ids.length &&
+    ids.every((id) => typeof id === 'number' && existing.has(id));
+  if (!valid) {
+    throw new ValidationError({ ids: ['Provide every item id exactly once.'] });
+  }
+
+  await db.batch((ids as number[]).map((id, index) => db.prepare('UPDATE wishlist_items SET position = ? WHERE id = ?').bind(index, id)));
+  return json(await listAdminItems(db));
+}
+
+export async function deleteItem(ctx: Ctx): Promise<Response> {
+  await requireAdmin(ctx);
+  const itemId = parseId(ctx.params.itemId);
+  if (!(await getItemRow(ctx.env.DB, itemId))) {
+    throw notFound();
+  }
+  const db = ctx.env.DB;
+  await db.batch([
+    db.prepare('DELETE FROM comments WHERE item_id = ?').bind(itemId),
+    db.prepare('DELETE FROM reservations WHERE item_id = ?').bind(itemId),
+    db.prepare('DELETE FROM wishlist_items WHERE id = ?').bind(itemId),
+  ]);
+  return noContent();
+}
+
+// --- Images ----------------------------------------------------------------------------------
+
+export async function uploadImages(ctx: Ctx): Promise<Response> {
+  await requireAdmin(ctx);
+  const cloudinary = parseCloudinaryUrl(ctx.env.CLOUDINARY_URL);
+  if (!cloudinary) {
+    throw ApiError.detail(503, 'Image uploads are not configured.');
+  }
+
+  const itemId = parseId(ctx.params.itemId);
+  const item = await getItemRow(ctx.env.DB, itemId);
+  if (!item) {
+    throw notFound();
+  }
+
+  let form: FormData;
+  try {
+    form = await ctx.request.formData();
+  } catch {
+    throw ApiError.detail(400, 'Expected multipart form data.');
+  }
+  const files = form.getAll('images').filter((entry): entry is File => typeof entry !== 'string');
+  if (!files.length) {
+    throw ApiError.detail(400, 'Please provide at least one image file.');
+  }
+
+  const persistMetadata = !['0', 'false', 'no'].includes(String(form.get('persist_metadata') ?? 'true').toLowerCase());
+  const metadata = serializeAdminItem(item).metadata;
+
+  let existingCount: number;
+  if (persistMetadata) {
+    existingCount = Array.isArray(metadata.images) ? metadata.images.length : 0;
+  } else {
+    existingCount = Number(form.get('existing_image_count') ?? 0);
+    if (!Number.isInteger(existingCount)) {
+      throw ApiError.detail(400, 'Invalid existing image count.');
+    }
+    existingCount = Math.max(existingCount, 0);
+  }
+
+  if (existingCount + files.length > MAX_IMAGES) {
+    throw ApiError.detail(400, `You can attach at most ${MAX_IMAGES} images per item.`);
+  }
+  if (files.some((file) => !file.type.startsWith('image/'))) {
+    throw ApiError.detail(400, 'Only image files are allowed.');
+  }
+
+  const urls: string[] = [];
+  for (const file of files) {
+    try {
+      urls.push(await uploadImage(cloudinary, file, `wishlist-images/${itemId}`));
+    } catch (error) {
+      console.error('Image upload failed', error);
+      throw ApiError.detail(502, 'Image upload failed.');
+    }
+  }
+
+  if (!persistMetadata) {
+    return json({ urls });
+  }
+
+  const existingImages = Array.isArray(metadata.images) ? metadata.images : [];
+  const updated = await ctx.env.DB.prepare('UPDATE wishlist_items SET metadata = ?, updated_at = ? WHERE id = ? RETURNING *')
+    .bind(JSON.stringify({ ...metadata, images: [...existingImages, ...urls] }), nowIso(), itemId)
+    .first<ItemRow>();
+  return json(serializeAdminItem(updated!));
+}
