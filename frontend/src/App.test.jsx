@@ -122,7 +122,7 @@ describe('App', () => {
     render(<App />);
 
     await screen.findByRole('heading', { name: 'Laptop Stand' });
-    expect(screen.getByText('2 comments')).toBeInTheDocument();
+    expect(screen.queryByText('2 comments')).not.toBeInTheDocument();
     expect(screen.getByText(/Sam:/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Add comment' }));
 

@@ -147,7 +147,6 @@ function ItemCard({
   const [commentState, setCommentState] = useState({ status: 'idle', message: '' });
 
   const images = Array.isArray(item.metadata?.images) ? item.metadata.images : [];
-  const commentCount = Number.isInteger(item.comments_count) ? item.comments_count : 0;
 
   async function handleReserve(event) {
     event.preventDefault();
@@ -201,7 +200,6 @@ function ItemCard({
               Reserve
             </button>
           )}
-          {commentCount > 0 ? <span className="comment-count">{commentCount} comments</span> : null}
         </div>
       </div>
 
@@ -275,7 +273,7 @@ function ItemCard({
 
       {isCommentFormDialogOpen && (
         <div className="modal-backdrop" role="presentation">
-          <div className="modal-content" role="dialog" aria-modal="true" aria-labelledby={`comment-form-title-${item.id}`}>
+          <div className="modal-content comment-dialog" role="dialog" aria-modal="true" aria-labelledby={`comment-form-title-${item.id}`}>
             <div className="comments-heading">
               <h3 id={`comment-form-title-${item.id}`}>Add comment: {item.title}</h3>
               <button type="button" onClick={() => setIsCommentFormDialogOpen(false)}>Close</button>
@@ -391,15 +389,6 @@ function PublicWishlistView() {
         },
       };
     });
-    setItems((current) =>
-      current.map((item) => {
-        if (item.id !== itemId) {
-          return item;
-        }
-        const existingCount = Number.isInteger(item.comments_count) ? item.comments_count : 0;
-        return { ...item, comments_count: existingCount + 1 };
-      }),
-    );
     return comment;
   }
 
@@ -425,15 +414,6 @@ function PublicWishlistView() {
         },
       };
     });
-    setItems((current) =>
-      current.map((item) => {
-        if (item.id !== itemId) {
-          return item;
-        }
-        const existingCount = Number.isInteger(item.comments_count) ? item.comments_count : 0;
-        return { ...item, comments_count: Math.max(0, existingCount - 1) };
-      }),
-    );
   }
 
   if (loading) {
@@ -888,7 +868,7 @@ export function App() {
 
   return (
     <main className="container">
-      <h1>Wishlist</h1>
+      <h1 className="site-title"><span lang="ru">Ваня Чайка</span> · Wishlist</h1>
       <PublicWishlistView />
     </main>
   );
