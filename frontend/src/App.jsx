@@ -196,7 +196,7 @@ function ItemCard({
               ) : null}
             </>
           ) : (
-            <button type="button" onClick={() => setIsReserveDialogOpen(true)} className="button-pill">
+            <button type="button" onClick={() => setIsReserveDialogOpen(true)} className="button-pill reserve-button">
               Reserve
             </button>
           )}
@@ -210,8 +210,10 @@ function ItemCard({
 
       {images.length > 0 && (
         <div className="item-images">
-          {images.map((imageUrl) => (
-            <img key={imageUrl} src={imageUrl} alt={`Preview for ${item.title}`} />
+          {images.filter(isSafeHttpUrl).map((imageUrl, index) => (
+            <a key={imageUrl} href={imageUrl} target="_blank" rel="noopener noreferrer" aria-label={`Open full-size photo ${index + 1} for ${item.title}`}>
+              <img src={imageUrl} alt={`Preview for ${item.title}`} />
+            </a>
           ))}
         </div>
       )}
@@ -442,6 +444,11 @@ function PublicWishlistView() {
       {Array.from(groups, ([category, group]) => (
         <section key={category} className="wishlist-category">
           <h2>{category || 'Uncategorized'}</h2>
+          {category === '🧩 Головоломки, игры и книги' && (
+            <p className="category-description" lang="ru">
+              В этой категории можно смело экспериментировать - буду рад практически всему! Предпочтительный язык - английский. Но русский и испанский также подойдут.
+            </p>
+          )}
           {group.map((item) => {
             const commentState = commentsByItem[item.id] ?? { list: [], loading: false, error: '' };
             return (

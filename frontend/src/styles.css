@@ -250,7 +250,15 @@ button:disabled {
   flex-wrap: wrap;
 }
 
+.item-images a {
+  display: block;
+  max-width: 100%;
+  border-radius: var(--radius-control);
+  cursor: zoom-in;
+}
+
 .item-images img {
+  display: block;
   width: 180px;
   height: 180px;
   max-width: 100%;
@@ -320,6 +328,14 @@ button:disabled {
   margin: 0;
 }
 
+.reserve-button {
+  flex: 0 0 6rem;
+  width: 6rem;
+  height: 2.75rem;
+  padding-inline: 0;
+  white-space: nowrap;
+}
+
 .reservation-pill {
   background: var(--color-secondary);
   color: var(--color-text);
@@ -379,6 +395,11 @@ button:disabled {
   border-top: 1px solid color-mix(in srgb, var(--color-card) 52%, transparent);
 }
 
+.category-description {
+  margin: 0 0 1rem;
+  color: var(--color-category-heading);
+}
+
 .wishlist-category > .item-card:last-child {
   margin-bottom: 0;
 }
@@ -401,8 +422,11 @@ button:disabled {
 
 @media (max-width: 560px) {
   .item-card-header {
-    flex-direction: column;
     gap: 0.6rem;
+  }
+
+  .item-card-header:not(:has(.reserve-button)) {
+    flex-direction: column;
   }
 
   .admin-item-header {
