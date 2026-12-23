@@ -128,6 +128,46 @@ function parseMetadataDraft(metadataText) {
   return parsed;
 }
 
+function ItemGallery({ images, title }) {
+  const dialog = useRef(null);
+  const [index, setIndex] = useState(0);
+
+  function openPhoto(photoIndex) {
+    setIndex(photoIndex);
+    dialog.current.showModal();
+  }
+
+  return (
+    <>
+      <div className="item-images">
+        {images.map((image, photoIndex) => (
+          <button key={image} type="button" onClick={() => openPhoto(photoIndex)} aria-label={`Open photo ${photoIndex + 1} for ${title}`}>
+            <img src={image} alt={`Preview for ${title}`} />
+          </button>
+        ))}
+      </div>
+      <dialog
+        ref={dialog}
+        className="image-gallery"
+        aria-label={`Photos for ${title}`}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) dialog.current.close();
+        }}
+      >
+        <button className="gallery-close" type="button" aria-label="Close photo" onClick={() => dialog.current.close()}>×</button>
+        <img className="gallery-photo" src={images[index] ?? images[0]} alt={`${title}, photo ${index + 1} of ${images.length}`} />
+        {images.length > 1 && (
+          <div className="gallery-navigation">
+            <button type="button" aria-label="Previous photo" disabled={index === 0} onClick={() => setIndex(index - 1)}>‹</button>
+            <span aria-live="polite">{index + 1} / {images.length}</span>
+            <button type="button" aria-label="Next photo" disabled={index === images.length - 1} onClick={() => setIndex(index + 1)}>›</button>
+          </div>
+        )}
+      </dialog>
+    </>
+  );
+}
+
 function ItemCard({
   item,
   comments,
@@ -146,7 +186,7 @@ function ItemCard({
   const [reserveState, setReserveState] = useState({ status: 'idle', message: '' });
   const [commentState, setCommentState] = useState({ status: 'idle', message: '' });
 
-  const images = Array.isArray(item.metadata?.images) ? item.metadata.images : [];
+  const images = Array.isArray(item.metadata?.images) ? item.metadata.images.filter(isSafeHttpUrl) : [];
 
   async function handleReserve(event) {
     event.preventDefault();
@@ -195,11 +235,11 @@ function ItemCard({
                 <button type="button" onClick={() => onUndoReserve(item.id)} className="button-pill">Undo reserve</button>
               ) : null}
             </>
-          ) : (
+          ) : item.metadata?.reservations_enabled !== false ? (
             <button type="button" onClick={() => setIsReserveDialogOpen(true)} className="button-pill reserve-button">
               Reserve
             </button>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -208,15 +248,7 @@ function ItemCard({
       )}
       <div className="markdown">{renderSafeMarkdown(item.content_markdown)}</div>
 
-      {images.length > 0 && (
-        <div className="item-images">
-          {images.filter(isSafeHttpUrl).map((imageUrl, index) => (
-            <a key={imageUrl} href={imageUrl} target="_blank" rel="noopener noreferrer" aria-label={`Open full-size photo ${index + 1} for ${item.title}`}>
-              <img src={imageUrl} alt={`Preview for ${item.title}`} />
-            </a>
-          ))}
-        </div>
-      )}
+      {images.length > 0 && <ItemGallery images={images} title={item.title} />}
 
       <section className="comments-preview">
         {commentsLoading ? <p>Loading comments...</p> : null}
@@ -446,7 +478,8 @@ function PublicWishlistView() {
           <h2>{category || 'Uncategorized'}</h2>
           {category === '🧩 Головоломки, игры и книги' && (
             <p className="category-description" lang="ru">
-              В этой категории можно смело экспериментировать - буду рад практически всему! Предпочтительный язык - английский. Но русский и испанский также подойдут.
+              В этой категории можно смело экспериментировать - буду рад практически всему!<br />
+              Предпочтительный язык - английский. Но русский и испанский также подойдут.
             </p>
           )}
           {group.map((item) => {

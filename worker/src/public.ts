@@ -1,5 +1,5 @@
 import { readActions, writeActions } from './cookies';
-import { getPublicItem, getVisibleItemRow, listPublicItems, serializeComment, type CommentRow } from './db';
+import { getPublicItem, getVisibleItemRow, listPublicItems, serializeAdminItem, serializeComment, type CommentRow } from './db';
 import { ApiError, json, noContent, notFound, nowIso, parseId, readJsonObject, type Ctx } from './http';
 import { enforceRateLimit } from './ratelimit';
 import { charField, validateMarkdown, ValidationError, type FieldErrors } from './validators';
@@ -11,8 +11,12 @@ export async function listItems(ctx: Ctx): Promise<Response> {
 export async function reserveItem(ctx: Ctx): Promise<Response> {
   await enforceRateLimit(ctx, 'reserve', ctx.env.RESERVE_RATE_LIMIT, '10/hour');
   const itemId = parseId(ctx.params.itemId);
-  if (!(await getVisibleItemRow(ctx.env.DB, itemId))) {
+  const itemRow = await getVisibleItemRow(ctx.env.DB, itemId);
+  if (!itemRow) {
     throw notFound();
+  }
+  if (serializeAdminItem(itemRow).metadata.reservations_enabled === false) {
+    throw ApiError.detail(409, 'Reservations are disabled for this item.');
   }
 
   const errors: FieldErrors = {};

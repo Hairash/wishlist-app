@@ -250,9 +250,13 @@ button:disabled {
   flex-wrap: wrap;
 }
 
-.item-images a {
+.item-images button {
   display: block;
   max-width: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
   border-radius: var(--radius-control);
   cursor: zoom-in;
 }
@@ -265,6 +269,68 @@ button:disabled {
   object-fit: contain;
   object-position: center;
   border-radius: var(--radius-control);
+}
+
+.item-images button:where(:hover, :active):not(:disabled) {
+  background: transparent;
+}
+
+.image-gallery {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  inset: 0;
+  margin: 0;
+  padding: 3.75rem 1rem 4rem;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-light);
+}
+
+.image-gallery[open] {
+  display: grid;
+  place-items: center;
+}
+
+.image-gallery::backdrop {
+  background: color-mix(in srgb, var(--color-text) 89%, transparent);
+}
+
+.gallery-photo {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  min-height: 0;
+  object-fit: contain;
+  box-shadow: var(--shadow-card);
+}
+
+.gallery-close,
+.gallery-navigation {
+  position: absolute;
+}
+
+.gallery-close {
+  top: 0.65rem;
+  right: 0.85rem;
+  width: 2.75rem;
+  margin: 0;
+  padding: 0;
+  font-size: 1.65rem;
+}
+
+.gallery-navigation {
+  bottom: 0.75rem;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.gallery-navigation button {
+  min-width: 2.75rem;
+  margin: 0;
 }
 
 .admin-header,

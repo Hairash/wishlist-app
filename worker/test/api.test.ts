@@ -72,6 +72,25 @@ describe('reservations', () => {
     expect(list.find((item) => item.id === itemId)?.reservation).toBeNull();
   });
 
+  it('disables new reservations while allowing the owner to undo an existing reservation', async () => {
+    const itemId = await createItem();
+    const visitor = new Client();
+    const admin = new Client();
+    const reservePath = `/api/wishlist-items/${itemId}/reserve/`;
+    expect((await visitor.post(reservePath)).status).toBe(201);
+
+    await admin.loginAdmin();
+    const update = await admin.patch(`/api/admin/wishlist-items/${itemId}/`, {
+      metadata: { reservations_enabled: false },
+    });
+    expect(update.status).toBe(200);
+    expect((await visitor.delete(reservePath)).status).toBe(200);
+
+    const blocked = await visitor.post(reservePath);
+    expect(blocked.status).toBe(409);
+    expect(await errorDetail(blocked)).toBe('Reservations are disabled for this item.');
+  });
+
   it('lets the reserving user undo', async () => {
     const itemId = await createItem();
     const client = new Client();
