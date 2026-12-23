@@ -479,6 +479,10 @@ button:disabled {
   font-weight: 650;
 }
 
+.wishlist-intro {
+  margin: 0 0 1.25rem;
+}
+
 .container > p:not([role='alert']) {
   background: var(--color-header);
   color: var(--color-text-light);

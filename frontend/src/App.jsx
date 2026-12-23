@@ -909,6 +909,11 @@ export function App() {
   return (
     <main className="container">
       <h1 className="site-title"><span lang="ru">Ваня Чайка</span> · Wishlist</h1>
+      <p className="wishlist-intro" lang="ru">
+        Под всеми карточками можно оставлять комментарии. Так вы можете договариваться с другими, если хотите
+        подарить общий подарок, ищете помощи или совета в выборе или если хотите обозначить, что именно вы
+        собрались дарить. Некоторые карточки также можно резервировать.
+      </p>
       <PublicWishlistView />
     </main>
   );
