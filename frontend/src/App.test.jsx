@@ -28,6 +28,7 @@ describe('App', () => {
           {
             id: 1,
             title: 'Coffee Grinder',
+            category: 'Kitchen',
             content_markdown: '**Great** for espresso',
             metadata: {},
             reservation: null,
@@ -41,6 +42,7 @@ describe('App', () => {
     render(<App />);
 
     expect(await screen.findByRole('heading', { name: 'Coffee Grinder' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Kitchen' })).toBeInTheDocument();
     expect(screen.getByText('Great')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Reserve' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Add comment' })).toBeInTheDocument();
@@ -71,6 +73,7 @@ describe('App', () => {
           content_markdown: 'Noise cancelling',
           metadata: {},
           reservation: { id: 22, reserved_by_name: 'Alex', can_undo: true },
+          description_changed_after_reservation: true,
           comments_enabled: true,
           comments_count: 0,
         }, true, 201),
@@ -85,6 +88,7 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirm reserve' }));
 
     await screen.findByText('Reserved: Alex');
+    expect(screen.getByText('Description changed after reservation')).toBeInTheDocument();
     expect(globalThis.fetch).toHaveBeenCalledWith(
       '/api/wishlist-items/2/reserve/',
       expect.objectContaining({ method: 'POST', credentials: 'include' }),

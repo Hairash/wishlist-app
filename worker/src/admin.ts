@@ -34,6 +34,7 @@ export async function logout(ctx: Ctx): Promise<Response> {
 type ItemFields = Partial<{
   title: string;
   content_markdown: string;
+  category: string;
   metadata: Record<string, unknown>;
   is_visible_public: boolean;
   reservations_visible_public: boolean;
@@ -53,6 +54,9 @@ function validateItemInput(input: Record<string, unknown>, partial: boolean): It
     if (markdownError) errors.content_markdown = [markdownError];
     else fields.content_markdown = content;
   }
+
+  const category = charField(input, 'category', errors, { allowBlank: true, maxLength: 80 });
+  if (category !== undefined) fields.category = category;
 
   if ('metadata' in input) {
     const result = validateMetadata(input.metadata);
@@ -111,13 +115,21 @@ export async function updateItem(ctx: Ctx): Promise<Response> {
   }
   const fields = validateItemInput(await readJsonObject(ctx.request), true);
   const columns = { ...toColumns(fields), updated_at: nowIso() };
+  const assignments = Object.keys(columns).map((name) => `${name} = ?`);
+  const values = Object.values(columns);
+  if (fields.content_markdown !== undefined) {
+    assignments.push(`description_changed_for_reservation_id = CASE
+      WHEN content_markdown <> ? THEN (SELECT id FROM reservations WHERE item_id = wishlist_items.id)
+      ELSE description_changed_for_reservation_id
+    END`);
+    values.push(fields.content_markdown);
+  }
   const row = await ctx.env.DB.prepare(
-    `UPDATE wishlist_items SET ${Object.keys(columns)
-      .map((name) => `${name} = ?`)
-      .join(', ')} WHERE id = ? RETURNING *`,
+    `UPDATE wishlist_items SET ${assignments.join(', ')} WHERE id = ? RETURNING *`,
   )
-    .bind(...Object.values(columns), itemId)
+    .bind(...values, itemId)
     .first<ItemRow>();
+  if (!row) throw notFound();
   return json(serializeAdminItem(row!));
 }
 
@@ -145,16 +157,23 @@ export async function reorderItems(ctx: Ctx): Promise<Response> {
 export async function deleteItem(ctx: Ctx): Promise<Response> {
   await requireAdmin(ctx);
   const itemId = parseId(ctx.params.itemId);
-  if (!(await getItemRow(ctx.env.DB, itemId))) {
-    throw notFound();
-  }
   const db = ctx.env.DB;
-  await db.batch([
-    db.prepare('DELETE FROM comments WHERE item_id = ?').bind(itemId),
-    db.prepare('DELETE FROM reservations WHERE item_id = ?').bind(itemId),
-    db.prepare('DELETE FROM wishlist_items WHERE id = ?').bind(itemId),
-  ]);
-  return noContent();
+  if (ctx.request.headers.get('X-Confirm-Delete') !== 'true') {
+    if (!(await getItemRow(db, itemId))) throw notFound();
+    throw ApiError.detail(400, 'Confirm item deletion before continuing.');
+  }
+  const confirmedReservation = ctx.request.headers.get('X-Confirm-Reserved-Delete') === 'true';
+  const deleted = await db.prepare(
+    `DELETE FROM wishlist_items
+     WHERE id = ? AND (? = 1 OR NOT EXISTS (SELECT 1 FROM reservations WHERE item_id = ?))
+     RETURNING id`,
+  )
+    .bind(itemId, Number(confirmedReservation), itemId)
+    .first<{ id: number }>();
+  if (deleted) return noContent();
+
+  if (!(await getItemRow(db, itemId))) throw notFound();
+  throw ApiError.detail(409, 'This item is reserved. Deleting it also removes the reservation. Delete anyway?');
 }
 
 // --- Images ----------------------------------------------------------------------------------

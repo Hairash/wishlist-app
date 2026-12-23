@@ -27,6 +27,7 @@ body {
 }
 
 input,
+select,
 textarea,
 button {
   display: block;
@@ -134,7 +135,7 @@ button {
   align-items: flex-start;
 }
 
-.item-card-header h2 {
+.item-card-header h3 {
   margin: 0;
 }
 
@@ -191,4 +192,27 @@ button {
 .dialog-actions {
   display: flex;
   gap: 0.5rem;
+}
+
+.wishlist-category {
+  border: 1px solid #ccd7e4;
+  border-radius: 16px;
+  padding: 1rem;
+  margin-bottom: 1.5rem;
+}
+
+.wishlist-category > h2 {
+  margin: 0 0 1rem;
+}
+
+.wishlist-category > .item-card:last-child {
+  margin-bottom: 0;
+}
+
+.reservation-update {
+  color: #854d0e;
+  background: #fef3c7;
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+  font-weight: 600;
 }

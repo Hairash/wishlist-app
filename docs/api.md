@@ -28,10 +28,10 @@ Authentication: the signed `wishlist_session` cookie set by `POST /api/admin/ses
 - `POST /api/admin/wishlist-items/` — create item.
 - `PUT /api/admin/wishlist-items/order/` — save the manual display order: `{ "ids": [3, 1, 2] }` with every item id exactly once. Returns the reordered admin list. New items are placed on top.
 - `PATCH /api/admin/wishlist-items/{id}/` — update item fields.
-- `DELETE /api/admin/wishlist-items/{id}/` — delete item (and its reservation/comments).
+- `DELETE /api/admin/wishlist-items/{id}/` — delete the item and its reservation and comments. Requires `X-Confirm-Delete: true`. For a reserved item, the first attempt returns `409` with a warning. After confirmation, retry with both `X-Confirm-Delete: true` and `X-Confirm-Reserved-Delete: true`.
 - `POST /api/admin/wishlist-items/{id}/images/` — multipart upload of `images` (max 5 per item) to Cloudinary. With `persist_metadata=false` (+ `existing_image_count`), returns `{ "urls": [...] }` without saving.
 
-Admin item responses intentionally exclude reservation/comment data.
+Admin item responses exclude reservation and comment data. Public item responses include `description_changed_after_reservation` for descriptions updated during the current visible reservation.
 
 ## Validation and sanitization rules
 
@@ -61,5 +61,6 @@ Most API errors are returned as:
 - `content_markdown` (string): markdown content for item description.
 - `metadata` (object): arbitrary item metadata (e.g. links, image URLs, tags).
 - `is_visible_public` (bool): public visibility flag.
+- `category` (string): optional category label. An empty string leaves the item uncategorized.
 - `reservations_visible_public` (bool): reservation state visibility flag.
 - `comments_enabled` (bool): controls if public comments can be created.

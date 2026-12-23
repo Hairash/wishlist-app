@@ -5,6 +5,8 @@ export interface ItemRow {
   title: string;
   content_markdown: string;
   metadata: string;
+  category: string;
+  description_changed_for_reservation_id: number | null;
   is_visible_public: number;
   reservations_visible_public: number;
   comments_enabled: number;
@@ -54,6 +56,7 @@ export function serializeAdminItem(row: ItemRow) {
     title: row.title,
     content_markdown: row.content_markdown,
     metadata: parseMetadata(row.metadata),
+    category: row.category,
     is_visible_public: row.is_visible_public === 1,
     reservations_visible_public: row.reservations_visible_public === 1,
     comments_enabled: row.comments_enabled === 1,
@@ -74,6 +77,8 @@ function serializePublicItem(row: PublicItemRow, actions: Actions) {
           can_undo: actions.reservation_ids.includes(row.reservation_id as number),
         }
       : null,
+    description_changed_after_reservation:
+      showReservation && row.description_changed_for_reservation_id === row.reservation_id,
     comments_count: row.comments_count,
   };
 }

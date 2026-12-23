@@ -106,7 +106,9 @@ async function requestJson(url, options) {
   }
 
   if (!response.ok) {
-    throw new Error(extractErrorMessage(payload) ?? 'Something went wrong. Please try again.');
+    const error = new Error(extractErrorMessage(payload) ?? 'Something went wrong. Please try again.');
+    error.status = response.status;
+    throw error;
   }
 
   return payload;
@@ -185,7 +187,7 @@ function ItemCard({
   return (
     <article className="item-card">
       <div className="item-card-header">
-        <h2>{item.title}</h2>
+        <h3>{item.title}</h3>
         <div className="item-card-actions">
           {item.reservation ? (
             <>
@@ -203,6 +205,9 @@ function ItemCard({
         </div>
       </div>
 
+      {item.description_changed_after_reservation && (
+        <p className="reservation-update"><span aria-hidden="true">⚠</span> Description changed after reservation</p>
+      )}
       <div className="markdown">{renderSafeMarkdown(item.content_markdown)}</div>
 
       {images.length > 0 && (
@@ -439,25 +444,77 @@ function PublicWishlistView() {
     return <p role="alert">{error}</p>;
   }
 
+  const groups = new Map();
+  for (const item of items) {
+    const category = item.category || '';
+    if (!groups.has(category)) groups.set(category, []);
+    groups.get(category).push(item);
+  }
+  const uncategorized = groups.get('');
+  if (uncategorized) {
+    groups.delete('');
+    groups.set('', uncategorized);
+  }
+
   return (
     <>
       {items.length === 0 && <p>No wishlist items available yet.</p>}
-      {items.map((item) => {
-        const commentState = commentsByItem[item.id] ?? { list: [], loading: false, error: '' };
-        return (
-          <ItemCard
-            key={item.id}
-            item={item}
-            comments={commentState.list}
-            commentsLoading={commentState.loading}
-            commentsError={commentState.error}
-            onReserve={reserveItem}
-            onUndoReserve={undoReserve}
-            onCreateComment={createComment}
-            onUndoComment={undoComment}
+      {Array.from(groups, ([category, group]) => (
+        <section key={category} className="wishlist-category">
+          <h2>{category || 'Uncategorized'}</h2>
+          {group.map((item) => {
+            const commentState = commentsByItem[item.id] ?? { list: [], loading: false, error: '' };
+            return (
+              <ItemCard
+                key={item.id}
+                item={item}
+                comments={commentState.list}
+                commentsLoading={commentState.loading}
+                commentsError={commentState.error}
+                onReserve={reserveItem}
+                onUndoReserve={undoReserve}
+                onCreateComment={createComment}
+                onUndoComment={undoComment}
+              />
+            );
+          })}
+        </section>
+      ))}
+    </>
+  );
+}
+
+const EMPTY_CATEGORY = { selected: '', newName: '' };
+
+function CategoryField({ id, categories, value, onChange }) {
+  return (
+    <>
+      <label htmlFor={id}>Category</label>
+      <select
+        id={id}
+        value={value.selected === null ? 'new' : `category:${value.selected}`}
+        onChange={(event) => {
+          const choice = event.target.value;
+          onChange({ selected: choice === 'new' ? null : choice.slice('category:'.length), newName: '' });
+        }}
+      >
+        <option value="category:">Uncategorized</option>
+        {categories.map((category) => <option key={category} value={`category:${category}`}>{category}</option>)}
+        <option value="new">New category…</option>
+      </select>
+      {value.selected === null && (
+        <>
+          <label htmlFor={`${id}-new`}>New category name</label>
+          <input
+            id={`${id}-new`}
+            required
+            maxLength={80}
+            pattern={'.*\\S.*'}
+            value={value.newName}
+            onChange={(event) => onChange({ selected: null, newName: event.target.value })}
           />
-        );
-      })}
+        </>
+      )}
     </>
   );
 }
@@ -467,6 +524,10 @@ function AdminPanel({ onLogout }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [formState, setFormState] = useState({ title: '', content_markdown: '', metadata: '{}' });
+  const [category, setCategory] = useState(EMPTY_CATEGORY);
+  const categories = [...new Set(items.map((item) => item.category).filter(Boolean))]
+    .sort((left, right) => left.localeCompare(right));
+
 
   async function loadItems() {
     try {
@@ -489,10 +550,16 @@ function AdminPanel({ onLogout }) {
     try {
       const created = await requestJson(`${API_BASE}/admin/wishlist-items/`, {
         method: 'POST',
-        body: JSON.stringify({ ...formState, metadata: JSON.parse(formState.metadata || '{}') }),
+        body: JSON.stringify({
+          ...formState,
+          category: category.selected ?? category.newName,
+          metadata: JSON.parse(formState.metadata || '{}'),
+        }),
       });
       setItems((current) => [created, ...current]);
       setFormState({ title: '', content_markdown: '', metadata: '{}' });
+      setCategory(EMPTY_CATEGORY);
+      setError('');
     } catch (createError) {
       setError(createError.message);
     }
@@ -504,6 +571,7 @@ function AdminPanel({ onLogout }) {
       body: JSON.stringify(fields),
     });
     setItems((current) => current.map((item) => (item.id === itemId ? updated : item)));
+    return updated;
   }
 
   async function moveItem(index, delta) {
@@ -528,8 +596,25 @@ function AdminPanel({ onLogout }) {
   }
 
   async function deleteItem(itemId) {
-    await requestJson(`${API_BASE}/admin/wishlist-items/${itemId}/`, { method: 'DELETE' });
-    setItems((current) => current.filter((item) => item.id !== itemId));
+    if (!window.confirm('Delete this wishlist item? This cannot be undone.')) return;
+    try {
+      const url = `${API_BASE}/admin/wishlist-items/${itemId}/`;
+      const headers = { 'X-Confirm-Delete': 'true' };
+      try {
+        await requestJson(url, { method: 'DELETE', headers });
+      } catch (error) {
+        if (error.status !== 409) throw error;
+        if (!window.confirm(error.message)) return;
+        await requestJson(url, {
+          method: 'DELETE',
+          headers: { ...headers, 'X-Confirm-Reserved-Delete': 'true' },
+        });
+      }
+      setItems((current) => current.filter((item) => item.id !== itemId));
+      setError('');
+    } catch (deleteError) {
+      setError(deleteError.message);
+    }
   }
 
   return (
@@ -543,6 +628,7 @@ function AdminPanel({ onLogout }) {
         <h2>Create item</h2>
         <label htmlFor="create-title">Title</label>
         <input id="create-title" required value={formState.title} onChange={(event) => setFormState((s) => ({ ...s, title: event.target.value }))} />
+        <CategoryField id="create-category" categories={categories} value={category} onChange={setCategory} />
         <label htmlFor="create-markdown">Markdown description</label>
         <textarea id="create-markdown" required value={formState.content_markdown} onChange={(event) => setFormState((s) => ({ ...s, content_markdown: event.target.value }))} />
         <label htmlFor="create-metadata">Metadata JSON</label>
@@ -555,6 +641,7 @@ function AdminPanel({ onLogout }) {
         <AdminItemEditor
           key={item.id}
           item={item}
+          categories={categories}
           onUpdate={updateItem}
           onDelete={deleteItem}
           onMoveUp={index > 0 ? () => moveItem(index, -1) : null}
@@ -565,12 +652,14 @@ function AdminPanel({ onLogout }) {
   );
 }
 
-function AdminItemEditor({ item, onUpdate, onDelete, onMoveUp, onMoveDown }) {
+function AdminItemEditor({ item, categories, onUpdate, onDelete, onMoveUp, onMoveDown }) {
   const [draft, setDraft] = useState({
     title: item.title,
+    category: { selected: item.category || '', newName: '' },
     content_markdown: item.content_markdown,
     metadata: JSON.stringify(item.metadata ?? {}, null, 2),
   });
+  const [saveError, setSaveError] = useState('');
   const imageInputRef = useRef(null);
   const [imageUploadState, setImageUploadState] = useState({ status: 'idle', message: '' });
 
@@ -585,11 +674,18 @@ function AdminItemEditor({ item, onUpdate, onDelete, onMoveUp, onMoveDown }) {
 
   async function handleSave(event) {
     event.preventDefault();
-    await onUpdate(item.id, {
-      title: draft.title,
-      content_markdown: draft.content_markdown,
-      metadata: JSON.parse(draft.metadata || '{}'),
-    });
+    try {
+      const updated = await onUpdate(item.id, {
+        title: draft.title,
+        category: draft.category.selected ?? draft.category.newName,
+        content_markdown: draft.content_markdown,
+        metadata: JSON.parse(draft.metadata || '{}'),
+      });
+      setDraft((current) => ({ ...current, category: { selected: updated.category, newName: '' } }));
+      setSaveError('');
+    } catch (error) {
+      setSaveError(error.message);
+    }
   }
 
   async function handleImageSelection(event) {
@@ -666,6 +762,12 @@ function AdminItemEditor({ item, onUpdate, onDelete, onMoveUp, onMoveDown }) {
       </div>
       <label htmlFor={`title-${item.id}`}>Title</label>
       <input id={`title-${item.id}`} value={draft.title} onChange={(event) => setDraft((current) => ({ ...current, title: event.target.value }))} />
+      <CategoryField
+        id={`category-${item.id}`}
+        categories={categories}
+        value={draft.category}
+        onChange={(category) => setDraft((current) => ({ ...current, category }))}
+      />
       <label htmlFor={`markdown-${item.id}`}>Markdown</label>
       <textarea id={`markdown-${item.id}`} value={draft.content_markdown} onChange={(event) => setDraft((current) => ({ ...current, content_markdown: event.target.value }))} />
       <label htmlFor={`metadata-${item.id}`}>Metadata JSON</label>
@@ -686,6 +788,7 @@ function AdminItemEditor({ item, onUpdate, onDelete, onMoveUp, onMoveDown }) {
         </button>
         <button type="button" onClick={() => onDelete(item.id)}>Delete</button>
       </div>
+      {saveError && <p role="alert">{saveError}</p>}
       {imageUploadState.message && <p role="status">{imageUploadState.message}</p>}
     </form>
   );

@@ -217,10 +217,53 @@ describe('admin', () => {
     await new Client().post(`/api/wishlist-items/${itemId}/comments/`, { text: 'Hi' });
     const admin = new Client();
     await admin.loginAdmin();
-    expect((await admin.delete(`/api/admin/wishlist-items/${itemId}/`)).status).toBe(204);
-    expect((await admin.delete(`/api/admin/wishlist-items/${itemId}/`)).status).toBe(404);
+    const path = `/api/admin/wishlist-items/${itemId}/`;
+    expect((await admin.delete(path)).status).toBe(400);
+    const headers = { 'X-Confirm-Delete': 'true' };
+    const warning = await admin.request('DELETE', path, undefined, headers);
+    expect(warning.status).toBe(409);
+    expect(await errorDetail(warning)).toContain('This item is reserved');
+    expect((await admin.request('DELETE', path, undefined, headers)).status).toBe(409);
+    expect(
+      (await admin.request('DELETE', path, undefined, { ...headers, 'X-Confirm-Reserved-Delete': 'true' })).status,
+    ).toBe(204);
+    expect((await admin.delete(path)).status).toBe(404);
+
+    const unreservedId = await createItem();
+    expect((await admin.request('DELETE', `/api/admin/wishlist-items/${unreservedId}/`, undefined, headers)).status)
+      .toBe(204);
     const { count } = (await env.DB.prepare('SELECT COUNT(*) AS count FROM comments WHERE item_id = ?').bind(itemId).first<{ count: number }>())!;
     expect(count).toBe(0);
+  });
+
+  it('groups items by category and flags description changes only for the current visible reservation', async () => {
+    const itemId = await createItem({ content_markdown: 'Original description' });
+    const admin = new Client();
+    const visitor = new Client();
+    await admin.loginAdmin();
+    const adminPath = `/api/admin/wishlist-items/${itemId}/`;
+    const reservePath = `/api/wishlist-items/${itemId}/reserve/`;
+    const publicItem = async () => {
+      const items = (await (await visitor.get('/api/wishlist-items/')).json()) as Array<{ id: number }>;
+      return items.find((item) => item.id === itemId);
+    };
+
+    await visitor.post(reservePath);
+    await admin.patch(adminPath, { category: ' Музыка ', content_markdown: 'Original description' });
+    expect(await publicItem()).toMatchObject({ category: 'Музыка', description_changed_after_reservation: false });
+
+    const updated = await admin.patch(adminPath, { content_markdown: 'New description' });
+    expect(updated.status).toBe(200);
+    expect(await updated.json()).not.toHaveProperty('description_changed_after_reservation');
+    expect(await publicItem()).toMatchObject({ description_changed_after_reservation: true });
+
+    await admin.patch(adminPath, { reservations_visible_public: false });
+    expect(await publicItem()).toMatchObject({ reservation: null, description_changed_after_reservation: false });
+    await admin.patch(adminPath, { reservations_visible_public: true });
+    expect(await publicItem()).toMatchObject({ description_changed_after_reservation: true });
+    await visitor.delete(reservePath);
+    await visitor.post(reservePath);
+    expect(await publicItem()).toMatchObject({ description_changed_after_reservation: false });
   });
 
   it('rejects a forged session cookie', async () => {
