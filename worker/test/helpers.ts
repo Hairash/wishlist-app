@@ -51,6 +51,7 @@ export class Client {
 
 type ItemInput = Partial<{
   title: string;
+  category: string;
   content_markdown: string;
   metadata: Record<string, unknown>;
   is_visible_public: boolean;
@@ -61,11 +62,12 @@ type ItemInput = Partial<{
 export async function createItem(fields: ItemInput = {}): Promise<number> {
   const now = new Date().toISOString();
   const row = await env.DB.prepare(
-    `INSERT INTO wishlist_items (title, content_markdown, metadata, is_visible_public, reservations_visible_public, comments_enabled, created_at, updated_at, position)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MIN(position), 0) - 1 FROM wishlist_items)) RETURNING id`,
+    `INSERT INTO wishlist_items (title, category, content_markdown, metadata, is_visible_public, reservations_visible_public, comments_enabled, created_at, updated_at, position)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MIN(position), 0) - 1 FROM wishlist_items)) RETURNING id`,
   )
       .bind(
       fields.title ?? 'Item',
+      fields.category ?? '',
       fields.content_markdown ?? '',
       JSON.stringify(fields.metadata ?? {}),
       fields.is_visible_public === false ? 0 : 1,

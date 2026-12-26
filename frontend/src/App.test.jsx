@@ -219,53 +219,59 @@ describe('App', () => {
     });
   });
 
-  test('adds uploaded image URLs into metadata JSON immediately after file selection', async () => {
+  test('uploads a photo from the card and shows the saved photo immediately', async () => {
     window.history.replaceState({}, '', '/admin');
+    const item = { id: 1, title: 'Camera', content_markdown: 'Mirrorless', metadata: {} };
     globalThis.fetch
       .mockResolvedValueOnce(createJsonResponse({ is_authenticated: true }))
-      .mockResolvedValueOnce(
-        createJsonResponse([
-          {
-            id: 1,
-            title: 'Camera',
-            content_markdown: 'Mirrorless',
-            metadata: {},
-            reservation: null,
-            comments_enabled: true,
-            comments_count: 0,
-          },
-        ]),
-      )
-      .mockResolvedValueOnce(
-        createJsonResponse({
-          urls: ['https://example.com/image-1.jpg'],
-        }),
-      );
+      .mockResolvedValueOnce(createJsonResponse([item]))
+      .mockResolvedValueOnce(createJsonResponse({
+        ...item,
+        metadata: { images: ['https://example.com/image-1.jpg'] },
+      }));
 
     render(<App />);
 
-    await screen.findByRole('heading', { name: 'Admin Wishlist Manager' });
-    expect(screen.queryByText(/Attached images:/)).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Upload image(s)' }));
-    const input = document.querySelector('#images-1');
+    const addPhoto = await screen.findByRole('button', { name: 'Add photos to Camera' });
+    const input = document.querySelector('input[type="file"]');
+    const openFilePicker = vi.spyOn(input, 'click');
+    fireEvent.click(addPhoto);
+    expect(openFilePicker).toHaveBeenCalledOnce();
     const file = new File(['image-bytes'], 'camera.jpg', { type: 'image/jpeg' });
     fireEvent.change(input, { target: { files: [file] } });
 
-    await waitFor(() => {
-      expect(screen.getAllByLabelText('Metadata JSON')[1]).toHaveValue(
-        '{\n  "images": [\n    "https://example.com/image-1.jpg"\n  ]\n}',
-      );
-    });
-
+    expect(await screen.findByRole('img', { name: 'Preview for Camera' })).toHaveAttribute('src', 'https://example.com/image-1.jpg');
     expect(globalThis.fetch).toHaveBeenLastCalledWith(
       '/api/admin/wishlist-items/1/images/',
-      expect.objectContaining({
-        method: 'POST',
-        body: expect.any(FormData),
-      }),
+      expect.objectContaining({ method: 'POST', body: expect.any(FormData) }),
     );
-    expect(screen.getByText('Images added to metadata.')).toBeInTheDocument();
+  });
+
+  test('edits a description inline and keeps visitor activity hidden', async () => {
+    window.history.replaceState({}, '', '/admin');
+    const item = {
+      id: 1, title: 'Camera', content_markdown: '**Mirrorless**', metadata: {},
+      reservation: { reserved_by_name: 'Guest' }, description_changed_after_reservation: true,
+    };
+    globalThis.fetch
+      .mockResolvedValueOnce(createJsonResponse({ is_authenticated: true }))
+      .mockResolvedValueOnce(createJsonResponse([item]))
+      .mockResolvedValueOnce(createJsonResponse({ ...item, content_markdown: '**Compact**' }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByText('Mirrorless'));
+    const editor = screen.getByLabelText('Description');
+    fireEvent.change(editor, { target: { value: '**Compact**' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText('Compact')).toHaveProperty('tagName', 'STRONG');
+    expect(screen.queryByLabelText('Description')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Reserved:|Description changed after reservation/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Add comment' })).not.toBeInTheDocument();
+    expect(globalThis.fetch).toHaveBeenLastCalledWith('/api/admin/wishlist-items/1/', expect.objectContaining({
+      method: 'PATCH',
+      body: JSON.stringify({ content_markdown: '**Compact**' }),
+    }));
   });
 
   test('reorders items in the admin panel and saves the new order', async () => {
@@ -288,7 +294,110 @@ describe('App', () => {
         expect.objectContaining({ method: 'PUT', body: JSON.stringify({ ids: [2, 1] }) }),
       );
     });
-    const headings = screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent);
-    expect(headings.filter((text) => text.startsWith('Edit:'))).toEqual(['Edit: Second', 'Edit: First']);
+    const headings = screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent);
+    expect(headings).toEqual(['Second', 'First']);
   });
+
+  test('moves an entire category while preserving the order of its items', async () => {
+    window.history.replaceState({}, '', '/admin');
+    const item = (id, title, category) => ({ id, title, category, content_markdown: '', metadata: {} });
+    const books = [item(1, 'First book', 'Books'), item(3, 'Second book', 'Books')];
+    const camera = item(2, 'Camera', 'Photography');
+    globalThis.fetch
+      .mockResolvedValueOnce(createJsonResponse({ is_authenticated: true }))
+      .mockResolvedValueOnce(createJsonResponse([books[0], camera, books[1]]))
+      .mockResolvedValueOnce(createJsonResponse([camera, ...books]));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Move category Books down' }));
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent))
+        .toEqual(['Camera', 'First book', 'Second book']);
+    });
+    expect(globalThis.fetch).toHaveBeenLastCalledWith('/api/admin/wishlist-items/order/', expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({ categories: ['Photography', 'Books'] }),
+    }));
+  });
+
+
+  test('keeps categories in place when an item is added to a later category', async () => {
+    window.history.replaceState({}, '', '/admin');
+    const item = (id, title, category, category_position) => ({
+      id, title, category, category_position, content_markdown: '', metadata: {},
+    });
+    globalThis.fetch
+      .mockResolvedValueOnce(createJsonResponse({ is_authenticated: true }))
+      .mockResolvedValueOnce(createJsonResponse([item(1, 'Book', 'Books', 1), item(2, 'Camera', 'Photography', 2)]))
+      .mockResolvedValueOnce(createJsonResponse({ ...item(3, 'New lens', 'Photography', 2), position: 99 }));
+
+    render(<App />);
+    fireEvent.click(await screen.findByRole('button', { name: '+ Add item' }));
+    fireEvent.change(screen.getByLabelText('Title'), { target: { value: 'New lens' } });
+    fireEvent.change(screen.getByLabelText('Category'), { target: { value: 'category:Photography' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add item', exact: true }));
+
+    await screen.findByRole('heading', { name: 'New lens' });
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent))
+      .toEqual(['Admin Wishlist Manager', 'Books', 'Photography']);
+    expect(screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent))
+      .toEqual(['Book', 'Camera', 'New lens']);
+  });
+
+
+  test('toggles whether visitors can reserve a card while preserving its photos', async () => {
+    window.history.replaceState({}, '', '/admin');
+    const item = { id: 1, title: 'Camera', content_markdown: '', metadata: { images: ['https://example.com/camera.jpg'] } };
+    const disabled = { ...item, metadata: { ...item.metadata, reservations_enabled: false } };
+    const enabled = { ...item, metadata: { ...item.metadata, reservations_enabled: true } };
+    globalThis.fetch
+      .mockResolvedValueOnce(createJsonResponse({ is_authenticated: true }))
+      .mockResolvedValueOnce(createJsonResponse([item]))
+      .mockResolvedValueOnce(createJsonResponse(disabled))
+      .mockResolvedValueOnce(createJsonResponse(enabled));
+
+    render(<App />);
+    const badge = await screen.findByRole('switch', { name: 'Reservable: Camera' });
+    expect(badge).toBeChecked();
+    fireEvent.click(badge);
+    await waitFor(() => expect(badge).toHaveTextContent('Not reservable'));
+    expect(badge).not.toBeChecked();
+    expect(globalThis.fetch).toHaveBeenLastCalledWith('/api/admin/wishlist-items/1/', expect.objectContaining({
+      method: 'PATCH',
+      body: JSON.stringify({ metadata: disabled.metadata }),
+    }));
+
+    fireEvent.click(badge);
+    await waitFor(() => expect(badge).toBeChecked());
+    expect(screen.getByRole('img', { name: 'Preview for Camera' })).toBeInTheDocument();
+  });
+
+
+  test('shows a collapsed public contents menu and highlights the card at the reading line', async () => {
+    const item = (id, title) => ({ id, title, category: 'Gifts', metadata: {}, content_markdown: '' });
+    globalThis.fetch
+      .mockResolvedValueOnce(createJsonResponse({ is_authenticated: false }))
+      .mockResolvedValueOnce(createJsonResponse([item(1, 'Book'), item(2, 'Camera')]))
+      .mockResolvedValue(createJsonResponse([]));
+
+    render(<App />);
+    const toggle = await screen.findByRole('button', { name: 'Contents' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('navigation', { name: 'Wishlist contents' })).not.toBeInTheDocument();
+
+    const [book, camera] = screen.getAllByRole('article');
+    let cameraTop = 500;
+    vi.spyOn(book, 'getBoundingClientRect').mockReturnValue({ top: 50, bottom: 450 });
+    vi.spyOn(camera, 'getBoundingClientRect').mockImplementation(() => ({ top: cameraTop, bottom: cameraTop + 400 }));
+    fireEvent.click(toggle);
+    expect(screen.getByRole('link', { name: 'Gifts' })).toHaveAttribute('href', '#wishlist-category-0');
+    expect(screen.getByRole('link', { name: 'Book' })).toHaveAttribute('aria-current', 'location');
+
+    cameraTop = 80;
+    fireEvent.scroll(window);
+    await waitFor(() => expect(screen.getByRole('link', { name: 'Camera' })).toHaveAttribute('aria-current', 'location'));
+    expect(screen.getByRole('link', { name: 'Book' })).not.toHaveAttribute('aria-current');
+  });
+
 });

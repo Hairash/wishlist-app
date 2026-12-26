@@ -1,7 +1,7 @@
 import { parseCloudinaryUrl, uploadImage } from './cloudinary';
 import { endAdminSession, isAdmin, requireAdmin, startAdminSession } from './cookies';
 import { timingSafeEqual } from './crypto';
-import { getItemRow, listAdminItems, serializeAdminItem, type ItemRow } from './db';
+import { getItemRow, listAdminItems, serializeAdminItem, serializeOrderedAdminItem, type ItemRow } from './db';
 import { ApiError, json, noContent, notFound, nowIso, parseId, readJsonObject, type Ctx } from './http';
 import { booleanField, charField, validateMarkdown, validateMetadata, ValidationError, type FieldErrors } from './validators';
 
@@ -96,15 +96,15 @@ export async function createItem(ctx: Ctx): Promise<Response> {
   const now = nowIso();
   const columns = { content_markdown: '', metadata: '{}', ...toColumns(fields), created_at: now, updated_at: now };
   const names = Object.keys(columns);
-  // New items go to the top of the manual order.
+  // Category order is separate; a new item goes after the existing items.
   const row = await ctx.env.DB.prepare(
     `INSERT INTO wishlist_items (${names.join(', ')}, position)
-     VALUES (${names.map(() => '?').join(', ')}, (SELECT COALESCE(MIN(position), 0) - 1 FROM wishlist_items))
+     VALUES (${names.map(() => '?').join(', ')}, (SELECT COALESCE(MAX(position), 0) + 1 FROM wishlist_items))
      RETURNING *`,
   )
     .bind(...Object.values(columns))
     .first<ItemRow>();
-  return json(serializeAdminItem(row!), 201);
+  return json(await serializeOrderedAdminItem(ctx.env.DB, row!), 201);
 }
 
 export async function updateItem(ctx: Ctx): Promise<Response> {
@@ -130,14 +130,42 @@ export async function updateItem(ctx: Ctx): Promise<Response> {
     .bind(...values, itemId)
     .first<ItemRow>();
   if (!row) throw notFound();
-  return json(serializeAdminItem(row!));
+  return json(await serializeOrderedAdminItem(ctx.env.DB, row));
 }
 
-/** Body: `{"ids": [3, 1, 2]}` — every item id exactly once, in the desired display order. */
+async function reorderCategories(db: D1Database, categories: unknown): Promise<void> {
+  const { results } = await db.prepare(
+    `SELECT name, position FROM wishlist_category_order
+     WHERE EXISTS (SELECT 1 FROM wishlist_items WHERE category = name)
+     ORDER BY position`,
+  ).all<{ name: string; position: number }>();
+  const existing = new Set(results.map(({ name }) => name));
+  if (
+    !Array.isArray(categories) ||
+    categories.length !== existing.size ||
+    new Set(categories).size !== categories.length ||
+    !categories.every((name) => typeof name === 'string' && existing.has(name))
+  ) {
+    throw new ValidationError({ categories: ['Provide every category containing items exactly once.'] });
+  }
+  if (categories.length === 0) return;
+
+  // Reuse only the active slots to keep the places of temporarily empty categories.
+  await db.batch(categories.map((name, index) => db
+    .prepare('UPDATE wishlist_category_order SET position = ? WHERE name = ?')
+    .bind(results[index].position, name)));
+}
+
 export async function reorderItems(ctx: Ctx): Promise<Response> {
   await requireAdmin(ctx);
-  const { ids } = await readJsonObject(ctx.request);
+  const body = await readJsonObject(ctx.request);
   const db = ctx.env.DB;
+  if ('categories' in body) {
+    await reorderCategories(db, body.categories);
+    return json(await listAdminItems(db));
+  }
+
+  const { ids } = body;
   const { results } = await db.prepare('SELECT id FROM wishlist_items').all<{ id: number }>();
   const existing = new Set(results.map((row) => row.id));
 
@@ -241,5 +269,6 @@ export async function uploadImages(ctx: Ctx): Promise<Response> {
   const updated = await ctx.env.DB.prepare('UPDATE wishlist_items SET metadata = ?, updated_at = ? WHERE id = ? RETURNING *')
     .bind(JSON.stringify({ ...metadata, images: [...existingImages, ...urls] }), nowIso(), itemId)
     .first<ItemRow>();
-  return json(serializeAdminItem(updated!));
+  if (!updated) throw notFound();
+  return json(await serializeOrderedAdminItem(ctx.env.DB, updated));
 }

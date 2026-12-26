@@ -114,21 +114,41 @@ async function requestJson(url, options) {
   return payload;
 }
 
-function parseMetadataDraft(metadataText) {
-  const parsed = JSON.parse(metadataText || '{}');
-
-  if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') {
-    throw new Error('Metadata JSON must be an object.');
+function groupWishlistItems(items) {
+  const groups = new Map();
+  for (const item of items) {
+    const category = item.category || '';
+    if (!groups.has(category)) groups.set(category, []);
+    groups.get(category).push(item);
   }
-
-  if (parsed.images !== undefined && !Array.isArray(parsed.images)) {
-    throw new Error('Metadata JSON "images" must be an array.');
-  }
-
-  return parsed;
+  return [...groups]
+    .map(([category, group]) => [category, group.sort((a, b) => (a.position ?? 0) - (b.position ?? 0))])
+    .sort(([, a], [, b]) => (a[0].category_position ?? 0) - (b[0].category_position ?? 0));
 }
 
-function ItemGallery({ images, title }) {
+function WishlistCategory({ id, category, controls, children }) {
+  return (
+    <section id={id} tabIndex={id ? -1 : undefined} className="wishlist-category">
+      <div className="wishlist-category-header">
+        <h2>{category || 'Uncategorized'}</h2>
+        {controls}
+      </div>
+      {category === '🧩 Головоломки, игры и книги' && (
+        <p className="category-description" lang="ru">
+          В этой категории можно смело экспериментировать - буду рад практически всему!<br />
+          Предпочтительный язык - английский. Но русский и испанский также подойдут.
+        </p>
+      )}
+      {children}
+    </section>
+  );
+}
+
+function WishlistTitle() {
+  return <h1 className="site-title"><span lang="ru">Ваня Чайка</span> · Wishlist</h1>;
+}
+
+function ItemGallery({ images, title, onRemove, disabled }) {
   const dialog = useRef(null);
   const [index, setIndex] = useState(0);
 
@@ -141,9 +161,20 @@ function ItemGallery({ images, title }) {
     <>
       <div className="item-images">
         {images.map((image, photoIndex) => (
-          <button key={image} type="button" onClick={() => openPhoto(photoIndex)} aria-label={`Open photo ${photoIndex + 1} for ${title}`}>
-            <img src={image} alt={`Preview for ${title}`} />
-          </button>
+          <div className="item-photo" key={image}>
+            <button type="button" onClick={() => openPhoto(photoIndex)} aria-label={`Open photo ${photoIndex + 1} for ${title}`}>
+              <img src={image} alt={`Preview for ${title}`} />
+            </button>
+            {onRemove && (
+              <button
+                className="remove-photo"
+                type="button"
+                aria-label={`Remove photo ${photoIndex + 1} from ${title}`}
+                onClick={() => onRemove(image)}
+                disabled={disabled}
+              >×</button>
+            )}
+          </div>
         ))}
       </div>
       <dialog
@@ -224,7 +255,7 @@ function ItemCard({
   }
 
   return (
-    <article className="item-card">
+    <article id={`wishlist-item-${item.id}`} tabIndex={-1} className="item-card">
       <div className="item-card-header">
         <h3>{item.title}</h3>
         <div className="item-card-actions">
@@ -458,49 +489,35 @@ function PublicWishlistView() {
     return <p role="alert">{error}</p>;
   }
 
-  const groups = new Map();
-  for (const item of items) {
-    const category = item.category || '';
-    if (!groups.has(category)) groups.set(category, []);
-    groups.get(category).push(item);
-  }
-  const uncategorized = groups.get('');
-  if (uncategorized) {
-    groups.delete('');
-    groups.set('', uncategorized);
-  }
+  if (items.length === 0) return <p>No wishlist items available yet.</p>;
 
+  const groups = groupWishlistItems(items);
   return (
-    <>
-      {items.length === 0 && <p>No wishlist items available yet.</p>}
-      {Array.from(groups, ([category, group]) => (
-        <section key={category} className="wishlist-category">
-          <h2>{category || 'Uncategorized'}</h2>
-          {category === '🧩 Головоломки, игры и книги' && (
-            <p className="category-description" lang="ru">
-              В этой категории можно смело экспериментировать - буду рад практически всему!<br />
-              Предпочтительный язык - английский. Но русский и испанский также подойдут.
-            </p>
-          )}
-          {group.map((item) => {
-            const commentState = commentsByItem[item.id] ?? { list: [], loading: false, error: '' };
-            return (
-              <ItemCard
-                key={item.id}
-                item={item}
-                comments={commentState.list}
-                commentsLoading={commentState.loading}
-                commentsError={commentState.error}
-                onReserve={reserveItem}
-                onUndoReserve={undoReserve}
-                onCreateComment={createComment}
-                onUndoComment={undoComment}
-              />
-            );
-          })}
-        </section>
-      ))}
-    </>
+    <div className="wishlist-workspace">
+      <WishlistContents groups={groups} />
+      <div className="wishlist-categories">
+        {groups.map(([category, group], index) => (
+          <WishlistCategory key={category} id={`wishlist-category-${index}`} category={category}>
+            {group.map((item) => {
+              const commentState = commentsByItem[item.id] ?? { list: [], loading: false, error: '' };
+              return (
+                <ItemCard
+                  key={item.id}
+                  item={item}
+                  comments={commentState.list}
+                  commentsLoading={commentState.loading}
+                  commentsError={commentState.error}
+                  onReserve={reserveItem}
+                  onUndoReserve={undoReserve}
+                  onCreateComment={createComment}
+                  onUndoComment={undoComment}
+                />
+              );
+            })}
+          </WishlistCategory>
+        ))}
+      </div>
+    </div>
   );
 }
 
@@ -539,15 +556,104 @@ function CategoryField({ id, categories, value, onChange }) {
   );
 }
 
+function WishlistContents({ groups }) {
+  const [expanded, setExpanded] = useState(false);
+  const [activeId, setActiveId] = useState(null);
+  const navigationRef = useRef(null);
+
+  useEffect(() => {
+    if (!expanded) return undefined;
+    const cards = groups.flatMap(([, items]) => items.map(({ id }) => ({
+      id,
+      element: document.getElementById(`wishlist-item-${id}`),
+    }))).filter(({ element }) => element);
+    let frame = null;
+
+    function updateActiveCard() {
+      frame = null;
+      const readingLine = Math.min(150, window.innerHeight * 0.3);
+      let current = null;
+      for (const { id, element } of cards) {
+        const { top, bottom } = element.getBoundingClientRect();
+        if (top > readingLine) {
+          if (current === null && top < window.innerHeight && bottom > 0) current = id;
+          break;
+        }
+        current = id;
+      }
+      setActiveId(current);
+    }
+
+    function onScroll() {
+      if (frame === null) frame = requestAnimationFrame(updateActiveCard);
+    }
+
+    updateActiveCard();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
+    return () => {
+      if (frame !== null) cancelAnimationFrame(frame);
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+    };
+  }, [expanded, groups]);
+
+  useEffect(() => {
+    const navigation = navigationRef.current;
+    const active = navigation?.querySelector('[aria-current="location"]');
+    if (!expanded || !active) return;
+    if (getComputedStyle(navigation).overflowY !== 'auto') return;
+    const bounds = navigation.getBoundingClientRect();
+    const link = active.getBoundingClientRect();
+    if (link.top < bounds.top) navigation.scrollTop += link.top - bounds.top;
+    else if (link.bottom > bounds.bottom) navigation.scrollTop += link.bottom - bounds.bottom;
+  }, [activeId, expanded]);
+
+  return (
+    <aside className="wishlist-contents" data-expanded={expanded}>
+      <button
+        type="button"
+        className="contents-toggle"
+        aria-controls="wishlist-contents-list"
+        aria-expanded={expanded}
+        onClick={() => setExpanded(!expanded)}
+      >
+        <span aria-hidden="true">{expanded ? '‹' : '☰'}</span>
+        Contents
+      </button>
+      <nav id="wishlist-contents-list" ref={navigationRef} aria-label="Wishlist contents" hidden={!expanded}>
+        <ul>
+          {groups.map(([category, items], index) => (
+            <li key={category}>
+              <a href={`#wishlist-category-${index}`}>{category || 'Uncategorized'}</a>
+              <ul>
+                {items.map((item) => (
+                  <li key={item.id}>
+                    <a href={`#wishlist-item-${item.id}`} aria-current={activeId === item.id ? 'location' : undefined}>
+                      {item.title}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </li>
+          ))}
+        </ul>
+      </nav>
+    </aside>
+  );
+}
+
 function AdminPanel({ onLogout }) {
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [formState, setFormState] = useState({ title: '', content_markdown: '', metadata: '{}' });
+  const [formState, setFormState] = useState({ title: '', content_markdown: '' });
+  const [creating, setCreating] = useState(false);
+  const [savingNewItem, setSavingNewItem] = useState(false);
+  const [ordering, setOrdering] = useState(false);
   const [category, setCategory] = useState(EMPTY_CATEGORY);
   const categories = [...new Set(items.map((item) => item.category).filter(Boolean))]
     .sort((left, right) => left.localeCompare(right));
-
 
   async function loadItems() {
     try {
@@ -567,21 +673,24 @@ function AdminPanel({ onLogout }) {
 
   async function handleCreate(event) {
     event.preventDefault();
+    setSavingNewItem(true);
     try {
       const created = await requestJson(`${API_BASE}/admin/wishlist-items/`, {
         method: 'POST',
         body: JSON.stringify({
           ...formState,
           category: category.selected ?? category.newName,
-          metadata: JSON.parse(formState.metadata || '{}'),
         }),
       });
-      setItems((current) => [created, ...current]);
-      setFormState({ title: '', content_markdown: '', metadata: '{}' });
+      setItems((current) => [...current, created]);
+      setFormState({ title: '', content_markdown: '' });
+      setCreating(false);
       setCategory(EMPTY_CATEGORY);
       setError('');
     } catch (createError) {
       setError(createError.message);
+    } finally {
+      setSavingNewItem(false);
     }
   }
 
@@ -594,25 +703,55 @@ function AdminPanel({ onLogout }) {
     return updated;
   }
 
-  async function moveItem(index, delta) {
-    const target = index + delta;
-    if (target < 0 || target >= items.length) {
-      return;
-    }
-    const previous = items;
-    const reordered = [...items];
-    [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
-    setItems(reordered);
+  async function uploadImages(itemId, files) {
+    const formData = new FormData();
+    for (const file of files) formData.append('images', file);
+    const updated = await requestJson(`${API_BASE}/admin/wishlist-items/${itemId}/images/`, {
+      method: 'POST',
+      body: formData,
+    });
+    setItems((current) => current.map((item) => (item.id === itemId ? updated : item)));
+  }
+
+  async function saveOrder(order) {
+    setOrdering(true);
     try {
-      await requestJson(`${API_BASE}/admin/wishlist-items/order/`, {
+      const updated = await requestJson(`${API_BASE}/admin/wishlist-items/order/`, {
         method: 'PUT',
-        body: JSON.stringify({ ids: reordered.map((item) => item.id) }),
+        body: JSON.stringify(order),
       });
+      const sorted = new Map(updated.map((item, index) => [item.id, { ...item, index }]));
+      setItems((current) => [...current]
+        .sort((a, b) => (sorted.get(a.id)?.index ?? -1) - (sorted.get(b.id)?.index ?? -1))
+        .map((item) => {
+          const saved = sorted.get(item.id);
+          return saved && saved.category === item.category
+            ? { ...item, position: saved.position, category_position: saved.category_position }
+            : item;
+        }));
       setError('');
     } catch (moveError) {
-      setItems(previous);
       setError(moveError.message);
+    } finally {
+      setOrdering(false);
     }
+  }
+
+  function moveItem(item, neighbor) {
+    const ids = groups.flatMap(([, group]) => group.map(({ id }) => id));
+    const a = ids.indexOf(item.id);
+    const b = ids.indexOf(neighbor.id);
+    [ids[a], ids[b]] = [ids[b], ids[a]];
+    return saveOrder({ ids });
+  }
+
+  const groups = groupWishlistItems(items);
+
+  function moveCategory(index, delta) {
+    const reordered = [...groups];
+    const target = index + delta;
+    [reordered[index], reordered[target]] = [reordered[target], reordered[index]];
+    return saveOrder({ categories: reordered.map(([name]) => name) });
   }
 
   async function deleteItem(itemId) {
@@ -639,178 +778,231 @@ function AdminPanel({ onLogout }) {
 
   return (
     <>
-      <div className="admin-header">
-        <h1>Admin Wishlist Manager</h1>
+      <WishlistTitle />
+      <div className="admin-toolbar">
+        <h2>Admin Wishlist Manager</h2>
+        <button type="button" onClick={() => setCreating(!creating)} disabled={ordering || savingNewItem}>
+          {creating ? 'Cancel' : '+ Add item'}
+        </button>
         <button type="button" onClick={onLogout}>Log out</button>
       </div>
       {error && <p role="alert">{error}</p>}
-      <form className="item-card" onSubmit={handleCreate}>
-        <h2>Create item</h2>
-        <label htmlFor="create-title">Title</label>
-        <input id="create-title" required value={formState.title} onChange={(event) => setFormState((s) => ({ ...s, title: event.target.value }))} />
-        <CategoryField id="create-category" categories={categories} value={category} onChange={setCategory} />
-        <label htmlFor="create-markdown">Markdown description</label>
-        <textarea id="create-markdown" required value={formState.content_markdown} onChange={(event) => setFormState((s) => ({ ...s, content_markdown: event.target.value }))} />
-        <label htmlFor="create-metadata">Metadata JSON</label>
-        <textarea id="create-metadata" value={formState.metadata} onChange={(event) => setFormState((s) => ({ ...s, metadata: event.target.value }))} />
-        <button type="submit">Create</button>
-      </form>
-
-      {loading ? <p>Loading admin items...</p> : null}
-      {items.map((item, index) => (
-        <AdminItemEditor
-          key={item.id}
-          item={item}
-          categories={categories}
-          onUpdate={updateItem}
-          onDelete={deleteItem}
-          onMoveUp={index > 0 ? () => moveItem(index, -1) : null}
-          onMoveDown={index < items.length - 1 ? () => moveItem(index, 1) : null}
-        />
-      ))}
+      {creating && (
+        <form className="item-card" onSubmit={handleCreate}>
+          <h2>Add item</h2>
+          <label htmlFor="create-title">Title</label>
+          <input id="create-title" required value={formState.title} onChange={(event) => setFormState((s) => ({ ...s, title: event.target.value }))} />
+          <CategoryField id="create-category" categories={categories} value={category} onChange={setCategory} />
+          <label htmlFor="create-markdown">Description</label>
+          <textarea id="create-markdown" value={formState.content_markdown} onChange={(event) => setFormState((s) => ({ ...s, content_markdown: event.target.value }))} />
+          <button type="submit" disabled={savingNewItem || ordering}>{savingNewItem ? 'Adding…' : 'Add item'}</button>
+        </form>
+      )}
+      {loading && <p>Loading wishlist…</p>}
+      {!loading && !items.length && <p>No wishlist items available yet.</p>}
+      {groups.length > 0 && (
+        <div className="wishlist-workspace">
+          <WishlistContents groups={groups} />
+          <div className="wishlist-categories">
+            {groups.map(([name, group], groupIndex) => (
+              <WishlistCategory
+                key={name}
+                id={`wishlist-category-${groupIndex}`}
+                category={name}
+                controls={
+                  <MoveControls
+                    label={`category ${name || 'Uncategorized'}`}
+                    onUp={groupIndex > 0 ? () => moveCategory(groupIndex, -1) : null}
+                    onDown={groupIndex < groups.length - 1 ? () => moveCategory(groupIndex, 1) : null}
+                    disabled={ordering || savingNewItem}
+                  />
+                }
+              >
+                {group.map((item, index) => (
+                  <AdminItemEditor
+                    key={item.id}
+                    item={item}
+                    categories={categories}
+                    disabled={ordering}
+                    onUpdate={updateItem}
+                    onUpload={uploadImages}
+                    onDelete={deleteItem}
+                    onMoveUp={index > 0 ? () => moveItem(item, group[index - 1]) : null}
+                    onMoveDown={index < group.length - 1 ? () => moveItem(item, group[index + 1]) : null}
+                  />
+                ))}
+              </WishlistCategory>
+            ))}
+          </div>
+        </div>
+      )}
     </>
   );
 }
 
-function AdminItemEditor({ item, categories, onUpdate, onDelete, onMoveUp, onMoveDown }) {
-  const [draft, setDraft] = useState({
-    title: item.title,
-    category: { selected: item.category || '', newName: '' },
-    content_markdown: item.content_markdown,
-    metadata: JSON.stringify(item.metadata ?? {}, null, 2),
-  });
-  const [saveError, setSaveError] = useState('');
-  const imageInputRef = useRef(null);
-  const [imageUploadState, setImageUploadState] = useState({ status: 'idle', message: '' });
+function MoveControls({ label, onUp, onDown, disabled }) {
+  return (
+    <div className="admin-order-buttons">
+      <button type="button" onClick={onUp} disabled={disabled || !onUp} aria-label={`Move ${label} up`}>↑</button>
+      <button type="button" onClick={onDown} disabled={disabled || !onDown} aria-label={`Move ${label} down`}>↓</button>
+    </div>
+  );
+}
 
-  let remainingImageSlots = 5;
-  try {
-    const metadata = parseMetadataDraft(draft.metadata);
-    const currentImageCount = Array.isArray(metadata.images) ? metadata.images.length : 0;
-    remainingImageSlots = Math.max(0, 5 - currentImageCount);
-  } catch {
-    remainingImageSlots = 5;
+function AdminItemEditor({ item, categories, disabled, onUpdate, onUpload, onDelete, onMoveUp, onMoveDown }) {
+  const [editor, setEditor] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const imageInput = useRef(null);
+  const metadata = item.metadata ?? {};
+  const reservable = metadata.reservations_enabled !== false;
+  const images = Array.isArray(metadata.images) ? metadata.images : [];
+  const visibleImages = images.filter(isSafeHttpUrl);
+  const controlsDisabled = disabled || busy;
+
+  function startEditing(field) {
+    const value = field === 'category' ? { selected: item.category || '', newName: '' } : item[field] || '';
+    setEditor({ field, value });
+    setError('');
   }
 
-  async function handleSave(event) {
-    event.preventDefault();
+  async function perform(action) {
+    setBusy(true);
+    setError('');
     try {
-      const updated = await onUpdate(item.id, {
-        title: draft.title,
-        category: draft.category.selected ?? draft.category.newName,
-        content_markdown: draft.content_markdown,
-        metadata: JSON.parse(draft.metadata || '{}'),
-      });
-      setDraft((current) => ({ ...current, category: { selected: updated.category, newName: '' } }));
-      setSaveError('');
-    } catch (error) {
-      setSaveError(error.message);
+      await action();
+    } catch (actionError) {
+      setError(actionError.message);
+    } finally {
+      setBusy(false);
     }
   }
 
-  async function handleImageSelection(event) {
+  function saveEdit(event) {
+    event.preventDefault();
+    const { field, value } = editor;
+    const updatedValue = field === 'category' ? value.selected ?? value.newName : value;
+    return perform(async () => {
+      await onUpdate(item.id, { [field]: updatedValue });
+      setEditor(null);
+    });
+  }
+
+  function uploadSelection(event) {
     const files = Array.from(event.target.files ?? []);
     event.target.value = '';
-
-    if (files.length === 0) {
+    if (files.length === 0) return;
+    if (images.length + files.length > 5) {
+      setError(`You can add ${Math.max(0, 5 - images.length)} more photos to this item.`);
       return;
     }
-
-    let metadata;
-    try {
-      metadata = parseMetadataDraft(draft.metadata);
-    } catch (error) {
-      setImageUploadState({ status: 'error', message: error.message });
-      return;
-    }
-
-    const existingImages = Array.isArray(metadata.images) ? metadata.images : [];
-    if (existingImages.length + files.length > 5) {
-      setImageUploadState({
-        status: 'error',
-        message: `You can upload ${remainingImageSlots} more image(s) for this item.`,
-      });
-      return;
-    }
-
-    const formData = new FormData();
-    files.forEach((file) => formData.append('images', file));
-    formData.append('persist_metadata', 'false');
-    formData.append('existing_image_count', String(existingImages.length));
-
-    setImageUploadState({ status: 'loading', message: '' });
-    try {
-      const payload = await requestJson(`${API_BASE}/admin/wishlist-items/${item.id}/images/`, {
-        method: 'POST',
-        body: formData,
-      });
-      const uploadedUrls = Array.isArray(payload?.urls) ? payload.urls : [];
-      setDraft((current) => {
-        const currentMetadata = parseMetadataDraft(current.metadata);
-        const currentImages = Array.isArray(currentMetadata.images) ? currentMetadata.images : [];
-        return {
-          ...current,
-          metadata: JSON.stringify(
-            { ...currentMetadata, images: [...currentImages, ...uploadedUrls] },
-            null,
-            2,
-          ),
-        };
-      });
-      setImageUploadState({ status: 'success', message: 'Images added to metadata.' });
-    } catch (uploadError) {
-      setImageUploadState({ status: 'error', message: uploadError.message });
-    }
+    return perform(() => onUpload(item.id, files));
   }
 
-  function handleUploadButtonClick() {
-    imageInputRef.current?.click();
+  function removeImage(url) {
+    return perform(() => onUpdate(item.id, {
+      metadata: { ...metadata, images: images.filter((image) => image !== url) },
+    }));
+  }
+
+  function editForm(field, label) {
+    if (editor?.field !== field) return null;
+    const id = `edit-${field}-${item.id}`;
+    const setValue = (value) => setEditor({ field, value });
+    return (
+      <form className="inline-editor" onSubmit={saveEdit}>
+        {field === 'category' ? (
+          <CategoryField id={id} categories={categories} value={editor.value} onChange={setValue} />
+        ) : (
+          <>
+            <label htmlFor={id}>{label}</label>
+            {field === 'title' ? (
+              <input id={id} autoFocus required maxLength={255} disabled={controlsDisabled} value={editor.value} onChange={(event) => setValue(event.target.value)} />
+            ) : (
+              <textarea id={id} autoFocus rows={5} disabled={controlsDisabled} value={editor.value} onChange={(event) => setValue(event.target.value)} />
+            )}
+          </>
+        )}
+        <div className="admin-actions">
+          <button type="submit" disabled={controlsDisabled}>Save</button>
+          <button type="button" disabled={busy} onClick={() => { setEditor(null); setError(''); }}>Cancel</button>
+        </div>
+      </form>
+    );
   }
 
   return (
-    <form className="item-card" onSubmit={handleSave}>
-      <div className="admin-item-header">
-        <h2>Edit: {item.title}</h2>
-        <div className="admin-order-buttons">
-          <button type="button" onClick={onMoveUp ?? undefined} disabled={!onMoveUp} aria-label={`Move ${item.title} up`}>
-            ↑
+    <article id={`wishlist-item-${item.id}`} tabIndex={-1} className="item-card admin-item">
+      <div className="item-card-header">
+        <h3>
+          <button type="button" className="inline-title" onClick={() => startEditing('title')} disabled={controlsDisabled}>
+            {item.title}
           </button>
-          <button type="button" onClick={onMoveDown ?? undefined} disabled={!onMoveDown} aria-label={`Move ${item.title} down`}>
-            ↓
+        </h3>
+        <div className="admin-card-controls">
+          <MoveControls label={item.title} onUp={onMoveUp} onDown={onMoveDown} disabled={controlsDisabled} />
+          <button
+            className="reservation-toggle"
+            type="button"
+            role="switch"
+            aria-label={`Reservable: ${item.title}`}
+            aria-checked={reservable}
+            disabled={controlsDisabled}
+            onClick={() => perform(() => onUpdate(item.id, {
+              metadata: { ...metadata, reservations_enabled: !reservable },
+            }))}
+          >
+            {reservable ? 'Reservable' : 'Not reservable'}
           </button>
         </div>
       </div>
-      <label htmlFor={`title-${item.id}`}>Title</label>
-      <input id={`title-${item.id}`} value={draft.title} onChange={(event) => setDraft((current) => ({ ...current, title: event.target.value }))} />
-      <CategoryField
-        id={`category-${item.id}`}
-        categories={categories}
-        value={draft.category}
-        onChange={(category) => setDraft((current) => ({ ...current, category }))}
-      />
-      <label htmlFor={`markdown-${item.id}`}>Markdown</label>
-      <textarea id={`markdown-${item.id}`} value={draft.content_markdown} onChange={(event) => setDraft((current) => ({ ...current, content_markdown: event.target.value }))} />
-      <label htmlFor={`metadata-${item.id}`}>Metadata JSON</label>
-      <textarea id={`metadata-${item.id}`} value={draft.metadata} onChange={(event) => setDraft((current) => ({ ...current, metadata: event.target.value }))} />
-      <input
-        id={`images-${item.id}`}
-        type="file"
-        accept="image/*"
-        multiple
-        ref={imageInputRef}
-        onChange={handleImageSelection}
-        style={{ display: 'none' }}
-      />
-      <div className="admin-actions">
-        <button type="submit">Save</button>
-        <button type="button" onClick={handleUploadButtonClick} disabled={imageUploadState.status === 'loading' || remainingImageSlots === 0}>
-          {imageUploadState.status === 'loading' ? 'Uploading...' : 'Upload image(s)'}
-        </button>
-        <button type="button" onClick={() => onDelete(item.id)}>Delete</button>
+      {editForm('title', 'Title')}
+      {editor?.field === 'content_markdown' ? editForm('content_markdown', 'Description') : (
+        <div className="admin-description">
+          {item.content_markdown ? (
+            <div
+              className="markdown"
+              tabIndex={controlsDisabled ? undefined : 0}
+              aria-label={`Edit description for ${item.title}`}
+              onClick={(event) => {
+                if (!controlsDisabled && !event.target.closest('a')) startEditing('content_markdown');
+              }}
+              onKeyDown={(event) => {
+                if (!controlsDisabled && event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) {
+                  event.preventDefault();
+                  startEditing('content_markdown');
+                }
+              }}
+            >
+              {renderSafeMarkdown(item.content_markdown)}
+            </div>
+          ) : (
+            <button type="button" className="inline-action" onClick={() => startEditing('content_markdown')} disabled={controlsDisabled}>
+              + Add description
+            </button>
+          )}
+        </div>
+      )}
+      <div className="admin-photos">
+        {visibleImages.length > 0 && <ItemGallery images={visibleImages} title={item.title} onRemove={removeImage} disabled={controlsDisabled} />}
+        <input ref={imageInput} type="file" accept="image/*" multiple hidden onChange={uploadSelection} />
+        <button
+          className="add-photo"
+          type="button"
+          aria-label={`Add photos to ${item.title}`}
+          onClick={() => imageInput.current.click()}
+          disabled={controlsDisabled || images.length >= 5}
+          title={images.length >= 5 ? 'Maximum of five photos' : undefined}
+        >+</button>
       </div>
-      {saveError && <p role="alert">{saveError}</p>}
-      {imageUploadState.message && <p role="status">{imageUploadState.message}</p>}
-    </form>
+      {editForm('category', 'Category')}
+      <div className="admin-actions admin-item-footer">
+        <button type="button" className="inline-action" onClick={() => startEditing('category')} disabled={controlsDisabled}>Change category</button>
+        <button type="button" className="inline-action" onClick={() => perform(() => onDelete(item.id))} disabled={controlsDisabled}>Delete</button>
+      </div>
+      {busy && <p role="status">Saving…</p>}
+      {error && <p role="alert">{error}</p>}
+    </article>
   );
 }
 
@@ -908,7 +1100,7 @@ export function App() {
 
   return (
     <main className="container">
-      <h1 className="site-title"><span lang="ru">Ваня Чайка</span> · Wishlist</h1>
+      <WishlistTitle />
       <p className="wishlist-intro" lang="ru">
         Под всеми карточками можно оставлять комментарии. Так вы можете договариваться с другими, если хотите
         подарить общий подарок, ищете помощи или совета в выборе или если хотите обозначить, что именно вы
