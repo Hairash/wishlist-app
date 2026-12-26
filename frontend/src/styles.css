@@ -739,6 +739,38 @@ button:disabled {
 .category-description {
   margin: 0 0 1rem;
   color: var(--color-category-heading);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.category-edit-trigger,
+.category-edit-trigger:not(:disabled):hover,
+.category-edit-trigger:not(:disabled):active {
+  background: transparent;
+  color: var(--color-category-heading);
+}
+
+.category-edit-trigger.category-description {
+  width: auto;
+  max-width: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  font-weight: 400;
+  text-align: start;
+}
+
+.category-edit-trigger:hover {
+  text-decoration: underline;
+}
+
+.category-editor {
+  max-width: calc(100% - 2rem);
+  border: 1px solid var(--color-paper-edge);
+}
+
+.category-editor::backdrop {
+  background: color-mix(in srgb, var(--color-text) 70%, transparent);
 }
 
 .wishlist-category > .item-card:last-child {

@@ -15,7 +15,12 @@ export interface ItemRow {
   updated_at: string;
 }
 
-interface PublicItemRow extends ItemRow {
+interface CategoryDetails {
+  category_position: number;
+  category_description: string;
+}
+
+interface PublicItemRow extends ItemRow, CategoryDetails {
   reservation_id: number | null;
   reserved_by_name: string | null;
   reservation_created_at: string | null;
@@ -30,17 +35,19 @@ export interface CommentRow {
   created_at: string;
 }
 
+const CATEGORY_ORDER = 'LEFT JOIN wishlist_category_order c ON c.name = i.category';
+const CATEGORY_DETAILS = 'c.position AS category_position, c.description AS category_description';
+const ORDER_ITEMS = 'ORDER BY c.position ASC, i.position ASC, i.id DESC';
+
 const PUBLIC_ITEM_SELECT = `
-  SELECT i.*,
+  SELECT i.*, ${CATEGORY_DETAILS},
          r.id AS reservation_id,
          r.reserved_by_name AS reserved_by_name,
          r.created_at AS reservation_created_at,
          (SELECT COUNT(*) FROM comments c WHERE c.item_id = i.id) AS comments_count
   FROM wishlist_items i
-  LEFT JOIN reservations r ON r.item_id = i.id`;
-
-const CATEGORY_ORDER = 'LEFT JOIN wishlist_category_order c ON c.name = i.category';
-const ORDER_ITEMS = 'ORDER BY c.position ASC, i.position ASC, i.id DESC';
+  LEFT JOIN reservations r ON r.item_id = i.id
+  ${CATEGORY_ORDER}`;
 
 function parseMetadata(raw: string): Record<string, unknown> {
   try {
@@ -51,15 +58,16 @@ function parseMetadata(raw: string): Record<string, unknown> {
   }
 }
 
-export function serializeAdminItem(row: ItemRow, categoryPosition?: number) {
+export function serializeAdminItem(row: ItemRow, category?: CategoryDetails) {
   return {
     id: row.id,
     title: row.title,
     content_markdown: row.content_markdown,
     metadata: parseMetadata(row.metadata),
     category: row.category,
-    category_position: categoryPosition,
-    position: categoryPosition === undefined ? undefined : row.position,
+    category_position: category?.category_position,
+    category_description: category?.category_description,
+    position: category ? row.position : undefined,
     is_visible_public: row.is_visible_public === 1,
     reservations_visible_public: row.reservations_visible_public === 1,
     comments_enabled: row.comments_enabled === 1,
@@ -72,6 +80,7 @@ function serializePublicItem(row: PublicItemRow, actions: Actions) {
   const showReservation = row.reservation_id !== null && row.reservations_visible_public === 1;
   return {
     ...serializeAdminItem(row),
+    category_description: row.category_description,
     reservation: showReservation
       ? {
           id: row.reservation_id,
@@ -98,7 +107,7 @@ export function serializeComment(row: CommentRow, actions: Actions) {
 
 export async function listPublicItems(db: D1Database, actions: Actions) {
   const { results } = await db
-    .prepare(`${PUBLIC_ITEM_SELECT} ${CATEGORY_ORDER} WHERE i.is_visible_public = 1 ${ORDER_ITEMS}`)
+    .prepare(`${PUBLIC_ITEM_SELECT} WHERE i.is_visible_public = 1 ${ORDER_ITEMS}`)
     .all<PublicItemRow>();
   return results.map((row) => serializePublicItem(row, actions));
 }
@@ -120,15 +129,15 @@ export function getItemRow(db: D1Database, itemId: number) {
 }
 
 export async function serializeOrderedAdminItem(db: D1Database, row: ItemRow) {
-  const position = await db.prepare('SELECT position FROM wishlist_category_order WHERE name = ?')
+  const category = await db.prepare(`SELECT ${CATEGORY_DETAILS} FROM wishlist_category_order c WHERE name = ?`)
     .bind(row.category)
-    .first<number>('position');
-  return serializeAdminItem(row, position ?? undefined);
+    .first<CategoryDetails>();
+  return serializeAdminItem(row, category ?? undefined);
 }
 
 export async function listAdminItems(db: D1Database) {
   const { results } = await db
-    .prepare(`SELECT i.*, c.position AS category_position FROM wishlist_items i ${CATEGORY_ORDER} ${ORDER_ITEMS}`)
-    .all<ItemRow & { category_position: number }>();
-  return results.map((row) => serializeAdminItem(row, row.category_position));
+    .prepare(`SELECT i.*, ${CATEGORY_DETAILS} FROM wishlist_items i ${CATEGORY_ORDER} ${ORDER_ITEMS}`)
+    .all<ItemRow & CategoryDetails>();
+  return results.map((row) => serializeAdminItem(row, row));
 }

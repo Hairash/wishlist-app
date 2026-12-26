@@ -26,6 +26,7 @@ const routes: Route[] = [
   route('/wishlist-items/:itemId/comments/:commentId', { DELETE: publicApi.undoComment }),
   route('/admin/session', { GET: admin.getSession, POST: admin.login, DELETE: admin.logout }),
   route('/admin/wishlist-items', { GET: admin.listItems, POST: admin.createItem }),
+  route('/admin/wishlist-categories', { PATCH: admin.updateCategory }),
   route('/admin/wishlist-items/order', { PUT: admin.reorderItems }),
   route('/admin/wishlist-items/:itemId', { PATCH: admin.updateItem, DELETE: admin.deleteItem }),
   route('/admin/wishlist-items/:itemId/images', { POST: admin.uploadImages }),

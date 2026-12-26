@@ -133,6 +133,30 @@ export async function updateItem(ctx: Ctx): Promise<Response> {
   return json(await serializeOrderedAdminItem(ctx.env.DB, row));
 }
 
+export async function updateCategory(ctx: Ctx): Promise<Response> {
+  await requireAdmin(ctx);
+  const input = await readJsonObject(ctx.request);
+  const errors: FieldErrors = {};
+  const category = charField(input, 'category', errors, { required: true, allowBlank: true, maxLength: 80 });
+  const name = charField(input, 'name', errors, { required: true, allowBlank: category === '', maxLength: 80 });
+  const description = charField(input, 'description', errors, { required: true, allowBlank: true, maxLength: 2000 });
+  if (Object.keys(errors).length || category === undefined || name === undefined || description === undefined) {
+    throw new ValidationError(errors);
+  }
+
+  const db = ctx.env.DB;
+  const updated = await db.prepare(
+    `UPDATE wishlist_category_order SET name = ?, description = ?
+     WHERE name = ? AND (name = ? OR NOT EXISTS (SELECT 1 FROM wishlist_category_order WHERE name = ?))
+     RETURNING name, description`,
+  ).bind(name, description, category, name, name).first<{ name: string; description: string }>();
+  if (updated) return json(updated);
+  if (!(await db.prepare('SELECT 1 FROM wishlist_category_order WHERE name = ?').bind(category).first())) {
+    throw notFound();
+  }
+  throw ApiError.detail(409, 'A category with this name already exists.');
+}
+
 async function reorderCategories(db: D1Database, categories: unknown): Promise<void> {
   const { results } = await db.prepare(
     `SELECT name, position FROM wishlist_category_order

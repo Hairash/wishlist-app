@@ -456,6 +456,29 @@ describe('manual ordering', () => {
     expect(await trackedCategories()).toEqual([late, early]);
   });
 
+  it('edits category details for every item without changing category position', async () => {
+    const admin = new Client();
+    await admin.loginAdmin();
+    const category = 'Category to rename';
+    const name = 'Renamed category';
+    const first = await createItem({ category });
+    const second = await createItem({ category });
+    await createItem({ category: 'Already used' });
+    const endpoint = '/api/admin/wishlist-categories/';
+    const before = await ids(admin, '/api/admin/wishlist-items/');
+    const description = 'First line\nSecond line';
+
+    expect((await new Client().patch(endpoint, { category, name, description })).status).toBe(403);
+    expect((await admin.patch(endpoint, { category, name: 'Already used', description })).status).toBe(409);
+    expect((await admin.patch(endpoint, { category, name, description })).status).toBe(200);
+    expect(await ids(admin, '/api/admin/wishlist-items/')).toEqual(before);
+
+    const list = await (await new Client().get('/api/wishlist-items/')).json() as Array<{ id: number }>;
+    const renamed = list.filter(({ id }) => id === first || id === second);
+    expect(renamed).toHaveLength(2);
+    for (const item of renamed) expect(item).toMatchObject({ category: name, category_description: description });
+  });
+
   it('rejects partial, duplicate or unknown ids, and requires admin', async () => {
     const admin = new Client();
     await admin.loginAdmin();

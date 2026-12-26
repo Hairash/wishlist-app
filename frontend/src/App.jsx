@@ -126,20 +126,74 @@ function groupWishlistItems(items) {
     .sort(([, a], [, b]) => (a[0].category_position ?? 0) - (b[0].category_position ?? 0));
 }
 
-function WishlistCategory({ id, category, controls, children }) {
+function WishlistCategory({ id, category, description, controls, onEdit, editDisabled, children }) {
+  const dialog = useRef(null);
+  const [draft, setDraft] = useState({ name: '', description: '' });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const title = category || 'Uncategorized';
+
+  function openEditor() {
+    setDraft({ name: category, description: description ?? '' });
+    setError('');
+    dialog.current.showModal();
+  }
+
+  async function saveCategory(event) {
+    event.preventDefault();
+    setSaving(true);
+    setError('');
+    try {
+      await onEdit(category, draft);
+      dialog.current?.close();
+    } catch (saveError) {
+      setError(saveError.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <section id={id} tabIndex={id ? -1 : undefined} className="wishlist-category">
       <div className="wishlist-category-header">
-        <h2>{category || 'Uncategorized'}</h2>
+        <h2>{onEdit ? (
+          <button type="button" className="inline-title category-edit-trigger" disabled={editDisabled} onClick={openEditor}>
+            {title}
+          </button>
+        ) : title}</h2>
         {controls}
       </div>
-      {category === '🧩 Головоломки, игры и книги' && (
-        <p className="category-description" lang="ru">
-          В этой категории можно смело экспериментировать - буду рад практически всему!<br />
-          Предпочтительный язык - английский. Но русский и испанский также подойдут.
-        </p>
-      )}
+      {onEdit ? (
+        <button type="button" className="category-description category-edit-trigger" disabled={editDisabled} onClick={openEditor}>
+          {description || '+ Add category description'}
+        </button>
+      ) : description && <p className="category-description">{description}</p>}
       {children}
+      {onEdit && (
+        <dialog
+          ref={dialog}
+          className="modal-content category-editor"
+          aria-label={`Edit category: ${title}`}
+          onCancel={(event) => { if (saving) event.preventDefault(); }}
+        >
+          <form onSubmit={saveCategory}>
+            <h3>Edit category</h3>
+            <label htmlFor={`${id}-name`}>Category name</label>
+            <input id={`${id}-name`} required={Boolean(category)} maxLength={80}
+              placeholder="Uncategorized" value={draft.name} disabled={saving}
+              onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+            <label htmlFor={`${id}-description`}>Category description</label>
+            <textarea id={`${id}-description`} maxLength={2000} rows={5}
+              value={draft.description} disabled={saving}
+              onChange={(event) => setDraft({ ...draft, description: event.target.value })} />
+            {error && <p role="alert">{error}</p>}
+            <div className="dialog-actions">
+              <button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>
+              <button type="button" disabled={saving} onClick={() => dialog.current.close()}>Cancel</button>
+            </div>
+          </form>
+        </dialog>
+      )}
     </section>
   );
 }
@@ -497,7 +551,12 @@ function PublicWishlistView() {
       <WishlistContents groups={groups} />
       <div className="wishlist-categories">
         {groups.map(([category, group], index) => (
-          <WishlistCategory key={category} id={`wishlist-category-${index}`} category={category}>
+          <WishlistCategory
+            key={category}
+            id={`wishlist-category-${index}`}
+            category={category}
+            description={group[0].category_description}
+          >
             {group.map((item) => {
               const commentState = commentsByItem[item.id] ?? { list: [], loading: false, error: '' };
               return (
@@ -703,6 +762,17 @@ function AdminPanel({ onLogout }) {
     return updated;
   }
 
+  async function updateCategory(categoryName, draft) {
+    const saved = await requestJson(`${API_BASE}/admin/wishlist-categories/`, {
+      method: 'PATCH',
+      body: JSON.stringify({ category: categoryName, ...draft }),
+    });
+    setItems((current) => current.map((item) => (item.category || '') === categoryName
+      ? { ...item, category: saved.name, category_description: saved.description }
+      : item));
+    setCategory((current) => current.selected === categoryName ? { ...current, selected: saved.name } : current);
+  }
+
   async function uploadImages(itemId, files) {
     const formData = new FormData();
     for (const file of files) formData.append('images', file);
@@ -809,6 +879,9 @@ function AdminPanel({ onLogout }) {
                 key={name}
                 id={`wishlist-category-${groupIndex}`}
                 category={name}
+                description={group[0].category_description}
+                onEdit={updateCategory}
+                editDisabled={ordering || savingNewItem}
                 controls={
                   <MoveControls
                     label={`category ${name || 'Uncategorized'}`}
